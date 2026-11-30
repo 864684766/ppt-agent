@@ -155,15 +155,15 @@ class PptMasterRenderer:
     async def edit(self, source, folder, edits):
         return await self._execute(source, folder, self._edit_pages, edits)
 
-    async def replace_visual(self, source, folder, page, title, visual):
-        return await self._execute(source, folder, self._replace_visual, page, title, visual, native_chart=True)
+    async def replace_visual(self, source, folder, page, title, visual, sources=()):
+        return await self._execute(source, folder, self._replace_visual, page, title, visual, sources, native_chart=True)
 
-    def _replace_visual(self, workspace, page, title, visual):
+    def _replace_visual(self, workspace, page, title, visual, sources=()):
         path = workspace / "authoring-svg-flat" / f"slide_{page:02}.svg"
         write_visual(path, path, title, visual, self.directory/"ppt-master/scripts")
         notes = workspace / "notes"
         notes.mkdir(exist_ok=True)
-        (notes/f"slide_{page:02}.md").write_text(title, encoding="utf8")
+        (notes/f"slide_{page:02}.md").write_text("\n\n".join([title, *sources]), encoding="utf8")
 
     async def polish_typography(self, source, folder):
         """导入一次，处理每页可编辑文字后统一校验并导出。"""
@@ -179,8 +179,8 @@ class PptMasterRenderer:
         if not count:
             raise ValueError("当前演示文稿缺少可调整的原生文本框。")
 
-    async def append(self, source, folder, count, title, body, visual=None):
-        return await self._execute(source, folder, self._append_page, count, title, body, visual, native_chart=bool(visual))
+    async def append(self, source, folder, count, title, body, visual=None, *, sources=()):
+        return await self._execute(source, folder, self._append_page, count, title, body, visual, sources, native_chart=bool(visual))
 
     async def _execute(self, source, folder, prepare, *args, native_chart=False):
         scripts = await self._scripts()
@@ -218,7 +218,7 @@ class PptMasterRenderer:
         for page, changes in by_page.items():
             update_svg(workspace / "authoring-svg-flat" / f"slide_{page:02}.svg", changes)
 
-    def _append_page(self, workspace, count, title, body, visual):
+    def _append_page(self, workspace, count, title, body, visual, sources):
         authoring = workspace / "authoring-svg-flat"
         reference = max(1, count - 1)
         name = "appended.svg"
@@ -227,6 +227,10 @@ class PptMasterRenderer:
             write_visual(path, authoring/name, title, visual, self.directory/"ppt-master/scripts")
         else:
             _fill_page(path, authoring/name, title, body.splitlines())
+        if sources:
+            notes = workspace / "notes"
+            notes.mkdir(exist_ok=True)
+            (notes / "appended.md").write_text("\n\n".join([title, *sources]), encoding="utf8")
         roster = [{"source_slide": n} for n in range(1,count+1)]
         roster.append({"source_slide": reference, "svg": name})
         (workspace / "page_plan.json").write_text(json.dumps({"schema":"ppt-master.roundtrip-page-plan.v1",

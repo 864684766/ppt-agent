@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 
 import httpx
 
+from api.web_tools_runtime import web_tools
 from agents.web.research_query_agent import ResearchQueryAgent
 from agents.web.research_review_agent import ResearchReviewAgent
 from agents.web.webpage_extraction_agent import WebpageExtractionAgent
@@ -13,7 +14,6 @@ from agents.materials.file_extraction_agent import FileExtractionAgent
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from config.settings import PROJECT_ROOT, Settings
 from domain.documents.document_file_reader import DocumentFileReader
-from domain.web.web_search_contract import WebSearchClient
 from integrations.documents.document_reader_registry import create_document_readers
 from integrations.ocr.rapidocr_text_recognizer import RapidOcrTextRecognizer
 from integrations.templates.pdfium_page_renderer import PdfiumPageRenderer
@@ -21,18 +21,11 @@ from models.documents.document_content import DocumentReadLimits
 from workflows.materials.material_collection_workflow import MaterialCollectionWorkflow
 from integrations.llm.langchain_model_factory import create_langchain_model
 from integrations.llm.model_http_logging import log_model_headers, log_model_request
-from integrations.web.http_webpage_reader import HttpWebpageReader
-from integrations.web.browser_webpage_reader import BrowserWebpageReader
-from integrations.web.fallback_webpage_reader import FallbackWebpageReader
-from integrations.web.searxng.searxng_search_client import SearxngSearchClient
-from integrations.web.tavily.tavily_search_client import TavilySearchClient
 from integrations.web.webpage_http_client import create_webpage_http_client
 from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
 from tools.skills.read_skill_tool import create_read_skill_tool
-from tools.web.fetch_webpage_tool import create_fetch_webpage_tool
-from tools.web.search_web_tool import create_search_web_tool
 from workflows.web.web_research_workflow import WebResearchWorkflow
 
 
@@ -100,25 +93,7 @@ class WebResearchRuntime:
         def prompt(name: str) -> str:
             return (prompts / name).read_text(encoding="utf-8")
 
-        # 宿主按配置选择供应商，工具接口不变；SearXNG使用其服务端默认引擎。
-        search_client: WebSearchClient
-        if settings.web_search_provider == "tavily":
-            search_client = TavilySearchClient(client=search_http, api_key=settings.tavily_api_key,
-                                               timeout_seconds=settings.web_search_timeout_seconds)
-        else:
-            search_client = SearxngSearchClient(client=search_http, base_url=settings.searxng_base_url,
-                                                timeout_seconds=settings.web_search_timeout_seconds)
-        search = create_search_web_tool(client=search_client)
-
-        # HttpWebpageReader 返回网页读取器对象；调用时访问地址并提取内容。
-        # 下载字节数和等待时间均受配置限制。
-        # search_http、page_http 由上层管理和关闭，此处只借用连接。
-        reader = HttpWebpageReader(client=page_http, timeout_seconds=settings.webpage_timeout_seconds,
-                                   max_download_bytes=settings.webpage_max_download_bytes)
-        # HTTP被拒绝或没有正文时，可用本机Edge执行脚本后读取；不使用用户浏览器的登录会话。
-        webpage_reader = (FallbackWebpageReader(primary=reader, browser=BrowserWebpageReader(
-            timeout_seconds=settings.webpage_timeout_seconds, max_download_bytes=settings.webpage_max_download_bytes))
-            if settings.webpage_browser_fallback else reader)
+        search, fetch = web_tools(settings, search_http, page_http)
 
         # MaterialSummaryAgent 返回汇总 Agent 对象，调用时接收已提炼要点并按需生成大纲。
         # 普通提示词用于汇总；最终输出超长时使用单独的重试提示词。
@@ -135,7 +110,7 @@ class WebResearchRuntime:
             query_agent=ResearchQueryAgent(model=model, tool=search, prompt=prompt("web/research_query.md")),
             review_agent=ResearchReviewAgent(model=model, prompt=prompt("web/research_review.md")),
             # 把前面创建的读取器包装为网页读取工具，供网页工作流调用。
-            fetch_tool=create_fetch_webpage_tool(reader=webpage_reader),
+            fetch_tool=fetch,
             # 单页提炼 Agent 根据已读取的正文提取相关要点；超长输出使用重试提示词。
             webpage_extraction_agent=WebpageExtractionAgent(
                 model=model, prompt=prompt("web/web_research_page.md"),

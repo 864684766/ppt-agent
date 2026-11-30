@@ -272,3 +272,5 @@ presentations/production_task.py 中的 RevisionIntent 是 RequestAnalysisAgent 
 整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
+
+制作阶段内部决策 `production_task.ClarificationDecision` 由模型创建，制作 Agent 使用。action 选择 answer、search 或 gap，text 为决定、查询词或缺口，sources 是本轮所用网页的 1 起序号。接口继续返回 ProductionTask。

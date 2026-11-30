@@ -90,6 +90,7 @@ class ProductionJobs:
         future = self.answers.get(task_id)
         if task.status != "awaiting_user" or not future or future.done():
             raise HTTPException(409, detail={"message":"此任务当前没有待回答的问题。"})
+        task.status, task.message = "running", "已收到说明"
         future.set_result(message)
         return task
 

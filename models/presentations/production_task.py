@@ -66,3 +66,8 @@ class RevisionIntent(BaseModel):
         if self.action == "clarify" and not self.question.strip():
             raise ValueError("澄清缺少问题。")
         return self
+class ClarificationDecision(BaseModel):
+    """制作模型根据当前问题、用户授权与已有资料选择下一步。"""
+    action: Literal["answer", "search", "gap"] = Field(description="给出可执行的决定、查询公开资料，或指出仍缺少的事实。")
+    text: str = Field(min_length=1, max_length=4000, description="决定及数据、精简的公开主题查询词，或具体资料缺口。")
+    sources: list[int] = Field(default_factory=list, description="用于决定的已读取网页序号，从 1 起。")

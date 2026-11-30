@@ -30,7 +30,7 @@ async def test_waiting_task_only_publishes_after_answer(tmp_path, cancel):
     if cancel:
         jobs.cancel(task.task_id)
     else:
-        jobs.answer(task.task_id, "2")
+        assert jobs.answer(task.task_id, "2").status == "running"
     await asyncio.gather(worker, return_exceptions=True)
     if cancel:
         assert task.status == "cancelled" and not list(tmp_path.iterdir())

@@ -10,6 +10,7 @@ from openai import APIConnectionError, LengthFinishReasonError
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from diagnostics.operation_logging import safe_error_location
 from diagnostics.operation_logging import log_operation
+from agents.presentations.clarification_reply import delegated, resolve_reply
 from agents.presentations.feedback_batches import plan_feedback_batches
 from agents.materials.request_analysis_agent import RevisionIntentUnavailable
 from integrations.presentations.slide_description import describe, shape_rows
@@ -21,10 +22,23 @@ from models.presentations.production_task import LayoutChoice, ProjectionCopy
 
 
 class PresentationAgent:
-    def __init__(self, folder, model, progress, ask, vision=None, *, renderer, request_analysis=None):
+    def __init__(self, folder, model, progress, ask, vision=None, *, renderer, request_analysis=None, search=None, fetch=None):
+        self.search, self.fetch = search, fetch
         self.request_analysis, self.renderer = request_analysis, renderer
         self.folder, self.model = folder, model
         self.progress, self.ask, self.vision = progress, ask, vision
+
+    async def _confirmation(self, instruction, question, context, hint="给出具体可执行的选择。"):
+        """用户直接回答时沿用现有路径，委托决定时使用同一任务模型及搜索工具。"""
+        while True:
+            reply = await self.ask(question)
+            if not delegated(reply):
+                return reply
+            answer, _, gap = await resolve_reply(self.decide, self.search, self.fetch, self.progress,
+                instruction=instruction, question=question, reply=reply, context=context, format_hint=hint)
+            if not gap:
+                return answer.strip()
+            question = gap
 
     async def inspect(self, path):
         self.progress("检查模板或成品结构")
@@ -151,7 +165,7 @@ class PresentationAgent:
             except RevisionIntentUnavailable:
                 # 原要求和回答继续传给编辑节点。用户明确给出新增页内容时可直接追加。
                 while True:
-                    answer = (await self.ask("未能完整解析修改要求。回复“修改”继续处理原要求，或回复“新增：标题”，下一行可填写正文。")).strip()
+                    answer = (await self._confirmation(instruction, "未能完整解析修改要求。回复“修改”继续处理原要求，或回复“新增：标题”，下一行可填写正文。", context, "输出 修改 或 新增：标题 加换行正文。")).strip()
                     if answer == "修改":
                         return await self.feedback(source, instruction, structure, history)
                     if answer.startswith(("新增：", "新增:")):
@@ -159,21 +173,22 @@ class PresentationAgent:
                         if 0 < len(title.strip()) <= 200 and len(body) <= 1000:
                             return await self.append(source, title.strip(), body)
 
+            visual_request = "\n".join([instruction, *(item["回答"] for item in history)])
             if intent.action == "append" and intent.visual_kind:
-                return await self._visual_page(source, structure["slides"], None, intent.visual_kind, instruction, intent.title)
+                return await self._visual_page(source, structure["slides"], None, intent.visual_kind, visual_request, intent.title)
             if intent.action == "append":
                 return await self.append(source, intent.title, intent.body)
             if intent.action == "edit":
                 if intent.visual_kind:
                     if len(intent.pages) == 1 and 1 <= intent.pages[0] <= len(pages):
-                        return await self._visual_page(source, structure["slides"], intent.pages[0], intent.visual_kind, instruction)
+                        return await self._visual_page(source, structure["slides"], intent.pages[0], intent.visual_kind, visual_request)
                     question = f"请确认要更改展示形式的页码（1 至 {len(pages)}）。"
-                    history.append({"问题": question, "回答": await self.ask(question)})
+                    history.append({"问题": question, "回答": await self._confirmation(instruction, question, context)})
                     continue
                 if intent.template_typography and not intent.pages:
                     return await self._polish_typography(source, structure)
                 return await self.feedback(source, instruction, structure, history, intent.pages, intent.layout_only)
-            history.append({"问题": intent.question, "回答": await self.ask(intent.question)})
+            history.append({"问题": intent.question, "回答": await self._confirmation(instruction, intent.question, context)})
 
     async def _visual_page(self, source, pages, page, kind, instruction, title=""):
         """复用目标页或用户给出的实际资料；数据不足时在当前任务补充。"""
@@ -188,18 +203,35 @@ class PresentationAgent:
         hint = ("每行一个条目" if kind in ("list","numbered") else
                 "首行为列名，各列用 | 分隔，随后每行一条记录" if kind == "table" else
                 "分类数据每行写 分类=数值；多系列或高级图表可填写对应的技能数据 JSON")
-        while not visual:
-            answer = await self.ask(f"请第一行写页面标题或统计指标及单位，随后提供数据。{hint}。")
-            heading, _, data = answer.strip().partition("\n")
+        question = "这页还缺少展示数据。你可以提供资料，也可以让我决定标题、搜索数据并填入。"
+        sources = []
+        reply = instruction if delegated(instruction) else ""
+        while not visual or (reply and delegated(reply)):
+            reply = reply or await self.ask(question)
+            heading, _, data = reply.strip().partition("\n")
+            visual = read_visual(kind, data.splitlines(), heading) if not delegated(reply) else None
+            if not visual:
+                resolved, sources, gap = await resolve_reply(self.decide, self.search, self.fetch, self.progress,
+                    instruction=instruction, question=question, reply=reply, context=[title, *content[:8]],
+                    need_facts=delegated(reply) and kind not in ("list", "numbered", "table") and not any(re.search(r"\d", line) for line in content[1:]),
+                    format_hint=f"第一行写标题（统计图含口径和单位），其后换行填写 {kind} 的数据。{hint}")
+                reply = ""
+                if gap:
+                    question = gap
+                    continue
+                heading, _, data = resolved.strip().partition("\n")
+                visual = read_visual(kind, data.splitlines(), heading)
             title = heading.strip() or title
-            visual = read_visual(kind, data.splitlines(), title)
             if visual and kind in ("pie","doughnut") and "季度" in instruction and len(visual.data.get("categories", [])) != 4:
                 visual = None
+            if not visual:
+                question = f"已有资料未能组成所需的 {kind} 页面。可更换统计口径或补充数据。{hint}。"
+            reply = ""
         self.progress("使用 ppt-master 生成页面展示对象")
         if page is None:
-            path = await self.renderer.append(source,self.folder,len(pages),title,"",visual)
+            path = await self.renderer.append(source,self.folder,len(pages),title,"",visual, sources=sources)
             return await self.check(path,len(pages)+1)
-        path = await self.renderer.replace_visual(source,self.folder,page,title,visual)
+        path = await self.renderer.replace_visual(source,self.folder,page,title,visual, sources=sources)
         return await self.check(path,len(pages))
 
     async def _polish_typography(self, source, structure):
@@ -232,7 +264,7 @@ class PresentationAgent:
                 except ValueError:
                     question = "请补充目标页、对象及具体修改值，当前选择无法执行。"
             question = question or "请说明要修改的页码、对象及样式。"
-            data["澄清记录"].append({"问题": question, "回答": await self.ask(question)})
+            data["澄清记录"].append({"问题": question, "回答": await self._confirmation(instruction, question, describe(structure["slides"]))})
 
     async def append(self, source, title, body):
         structure = await self.inspect(source)

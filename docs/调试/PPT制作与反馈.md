@@ -63,3 +63,8 @@ POST /ppt-agent/v1/chat/stream 沿用现有表单。例如发送 message=做一�
 整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
+
+## 制作确认与联网补充
+
+任务进入 awaiting_user 后前端暂停 GET 状态查询。向同一任务 POST /ppt-agent/v1/presentations/tasks/{task_id}/answer，例如提交 `{"instruction":"你来搜索对应数据然后填充"}`，成功响应 running 后自动恢复查询。等待期间也可取消。
+回复“你自己决定”允许模型选择标题、样式或统计口径。需查公开资料时复用配置的 search_web 和 fetch_webpage，每次确认最多查两轮，每轮最多读取三页。网页数据用于图表时将所用地址写入该页备注。检索失败或缺少所需数据时显示具体缺口。

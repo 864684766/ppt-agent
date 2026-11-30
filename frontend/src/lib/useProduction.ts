@@ -6,6 +6,8 @@ export function useProduction() {
   const [task, setTask] = useState<ProductionTask | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const generation = useRef(0)
+  const answering = useRef(false)
   const mounted = useRef(false)
   const active = useRef(false)
   const id = useRef<string | null>(null)
@@ -19,8 +21,10 @@ export function useProduction() {
     }
   }, [])
   async function watch(current: ProductionTask) {
-    while (mounted.current) {
+    const token = ++generation.current
+    while (mounted.current && token === generation.current) {
       setTask(current)
+      if (current.status === 'awaiting_user') return
       if (current.status === 'completed' && current.artifact_id) versionReady.current?.(current.artifact_id)
       if (['completed','failed','cancelled'].includes(current.status)) {
         id.current = null
@@ -29,8 +33,13 @@ export function useProduction() {
         return
       }
       await new Promise(resolve => setTimeout(resolve, 650))
-      if (!mounted.current) return
-      current = await productionRequest('tasks/' + current.task_id, 'GET')
+      if (!mounted.current || token !== generation.current) return
+      try {
+        current = await productionRequest('tasks/' + current.task_id, 'GET')
+      } catch (e) {
+        if (token === generation.current) report(e)
+        return
+      }
     }
   }
   function report(e: unknown) {
@@ -60,10 +69,20 @@ export function useProduction() {
         setError('')
         await watch(await productionRequest(path, 'GET'))
       } else if (action === 'answer') {
-        await productionRequest(path + '/answer', 'POST', {instruction})
+        if (answering.current) return false
+        answering.current = true
+        try {
+          const updated = await productionRequest(path + '/answer', 'POST', {instruction})
+          if (id.current === updated.task_id) {
+            setError('')
+            void watch(updated)
+          }
+        } finally {
+          answering.current = false
+        }
       } else {
         const cancelled = await productionRequest(path, 'DELETE')
-        if (error) await watch(cancelled)
+        await watch(cancelled)
       }
       return true
     } catch (e) { report(e); return false }

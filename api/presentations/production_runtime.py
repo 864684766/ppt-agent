@@ -6,6 +6,8 @@ import httpx
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from integrations.presentations.ppt_master_renderer import PptMasterRenderer
 from agents.presentations.presentation_agent import PresentationAgent
+from api.web_tools_runtime import web_tools
+from integrations.web.webpage_http_client import create_webpage_http_client
 from api.templates.template_download import download_template
 from config.settings import PROJECT_ROOT, Settings
 from integrations.llm.langchain_model_factory import create_langchain_model
@@ -18,7 +20,12 @@ from domain.uploads.office_package_validation import validate_office_package
 @asynccontextmanager
 async def production_agent(folder, progress, ask):
     settings = Settings()
-    async with httpx.AsyncClient() as client:
+    async with (
+        httpx.AsyncClient() as client,
+        httpx.AsyncClient(trust_env=settings.web_search_provider == "tavily") as search_http,
+        create_webpage_http_client(verify_tls=settings.webpage_tls_verify) as page_http,
+    ):
+        search, fetch = web_tools(settings, search_http, page_http)
         def make_model(name):
             return create_langchain_model(base_url=settings.llm_base_url,api_key=settings.llm_api_key,
                 model_name=name,timeout_seconds=settings.llm_timeout_seconds,max_tokens=settings.llm_max_tokens,http_client=client)
@@ -40,7 +47,7 @@ async def production_agent(folder, progress, ask):
 
         model = make_model(settings.get_model("outline"))
         analysis = RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
-        yield PresentationAgent(folder, model, progress, ask, vision, request_analysis=analysis,
+        yield PresentationAgent(folder, model, progress, ask, vision, request_analysis=analysis, search=search, fetch=fetch,
                                 renderer=PptMasterRenderer(PROJECT_ROOT / "skills"))
 
 
