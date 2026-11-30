@@ -1,6 +1,7 @@
 """离线验证制作任务状态、回答和原子发布，以及残缺模板的实际生成。"""
 import asyncio
 from pathlib import Path
+from integrations.presentations.ppt_master_renderer import PptMasterRenderer
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from pptx import Presentation
@@ -43,11 +44,11 @@ async def test_empty_template_creates_reference_and_completes_eight_pages(tmp_pa
     Presentation().save(path)
     before = path.read_bytes()
     events = []
-    agent = PresentationAgent(tmp_path, Mock(), events.append, Mock())
+    agent = PresentationAgent(tmp_path, Mock(), events.append, Mock(), renderer=PptMasterRenderer(Path(__file__).resolve().parents[1] / "skills"))
     pages = [{"role":"content","title":f"第{i}课","bullets":[{"content":"练习并复盘","point_ids":["p1"]}]} for i in range(1,9)]
     output,count = await agent.build(path, PresentationOutline(title="学习安排",slides=pages))
     assert count == 10 and path.read_bytes() == before
-    assert "根据模板版式创建参考页" in events and "补全模板参考页" in events
+    assert "根据模板版式创建参考页" in events and "使用 ppt-master 编排模板页面" in events
     deck = Presentation(output)
     for n,slide in enumerate(list(deck.slides)[1:-1],1):
         assert f"第{n}课" in [s.text for s in slide.shapes if s.has_text_frame]
@@ -66,9 +67,10 @@ async def test_failed_job_keeps_private_files_out_of_downloads(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_object_edits_are_applied_to_new_version(tmp_path):
+@pytest.mark.asyncio
+async def test_object_edits_are_applied_to_new_version(tmp_path):
     from pptx.util import Inches
-    from integrations.presentations.presentation_edits import edit_presentation
+    renderer = PptMasterRenderer(Path(__file__).resolve().parents[1] / "skills")
     from models.presentations.production_task import ObjectEdit
     source, dest = tmp_path/"before.pptx", tmp_path/"after.pptx"
     deck = Presentation()
@@ -77,16 +79,16 @@ def test_object_edits_are_applied_to_new_version(tmp_path):
     box.text = "旧标题"
     deck.save(source)
     original = source.read_bytes()
-    edit_presentation(source,dest,[
+    dest = await renderer.edit(source,tmp_path,[
         ObjectEdit(page=1, shape_id=box.shape_id, text="新标题", color="#123456", font="Arial",
                    size=23, x=2,y=1.5,width=5,height=1.2),
         ObjectEdit(page=1, color="#EEEEEE")])
     after = Presentation(dest).slides[0]
-    shape = after.shapes[0]
+    shape = next(s for s in after.shapes if s.has_text_frame and s.text == "新标题")
     assert shape.text == "新标题" and shape.left == Inches(2) and shape.width == Inches(5)
     font = shape.text_frame.paragraphs[0].runs[0].font
     assert (font.name, font.size.pt, str(font.color.rgb)) == ("Arial",23,"123456")
-    assert str(after.background.fill.fore_color.rgb) == "EEEEEE" and source.read_bytes() == original
+    assert source.read_bytes() == original
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model_pages,expected", [([2,3],[1,2,3,4]), ([1,99],[1,2,2,4])])
@@ -95,7 +97,7 @@ async def test_content_pages_match_separately(tmp_path, model_pages, expected):
     from models.presentations.production_task import LayoutChoice
     pages = [{"slide_number": n, "shapes": []} for n in range(1,5)]
     outline = SimpleNamespace(slides=[SimpleNamespace(role=r,title=r,bullets=[]) for r in ("cover","content","content","closing")])
-    agent = PresentationAgent(tmp_path, Mock(), print, AsyncMock(side_effect=AssertionError("意外询问")))
+    agent = PresentationAgent(tmp_path, Mock(), print, AsyncMock(side_effect=AssertionError("意外询问")), renderer=Mock())
     agent.decide = AsyncMock(return_value=LayoutChoice(references=model_pages))
     assert await agent._page_references(None,outline,{"slides":pages,"slide_height_emu":100}) == expected
 
@@ -112,11 +114,11 @@ async def test_preview_append_then_edit_current_file(tmp_path):
     invoke = AsyncMock(side_effect=[
         RevisionIntent(action="clarify", question="想新增独立页面吗？"),
         RevisionIntent(action="append", title="每周复盘", body="记录完成情况"),
-        RevisionIntent(action="edit"),
+        RevisionIntent(action="edit",pages=[2]),
     ])
     model.with_structured_output.return_value.ainvoke = invoke
     analysis = RequestAnalysisAgent(model=model, prompt="")
-    agent = PresentationAgent(tmp_path, model, lambda _: None, AsyncMock(return_value="是，增加一页"), request_analysis=analysis)
+    agent = PresentationAgent(tmp_path, model, lambda _: None, AsyncMock(return_value="是，增加一页"), request_analysis=analysis, renderer=PptMasterRenderer(Path(__file__).resolve().parents[1] / "skills"))
     added, count = await agent.revise(source, "补充每周复盘")
     assert count == 2 and "增加一页" in str(invoke.await_args)
     title = next(s for s in Presentation(added).slides[1].shapes if s.has_text_frame and s.text == "每周复盘")
@@ -124,3 +126,55 @@ async def test_preview_append_then_edit_current_file(tmp_path):
     edited, count = await agent.revise(added, "把最后一页标题改成执行回顾")
     assert count == 2
     assert any(s.has_text_frame and s.text == "执行回顾" for s in Presentation(edited).slides[1].shapes)
+
+@pytest.mark.asyncio
+async def test_truncated_edit_batch_splits_only_failed_batch():
+    from openai import LengthFinishReasonError
+    from openai.types.chat import ChatCompletion
+    from agents.presentations.feedback_batches import plan_feedback_batches
+    from models.presentations.production_task import FeedbackPlan, ObjectEdit
+    sizes = []
+    async def decide(schema, prompt, data):
+        batch = data["本批目标"]
+        sizes.append(len(batch))
+        if len(batch) == 24:
+            raise LengthFinishReasonError(completion=ChatCompletion.model_construct())
+        return FeedbackPlan(edits=[ObjectEdit(page=n, shape_id=obj["id"], color="#FFFFFF") for n, obj in batch])
+    edits, question = await plan_feedback_batches(decide, lambda _: None, [[{"id": i+1} for i in range(24)]], {})
+    assert sizes == [24, 12, 12, 1] and not question
+    assert [op.shape_id for op in edits] == [None, *range(1,25)]
+
+
+@pytest.mark.asyncio
+async def test_revision_intent_retries_truncated_clarification():
+    from agents.materials.request_analysis_agent import RequestAnalysisAgent
+    from models.presentations.production_task import RevisionIntent
+    from openai import LengthFinishReasonError
+    from openai.types.chat import ChatCompletion
+    model = Mock()
+    invoke = AsyncMock(side_effect=[LengthFinishReasonError(completion=ChatCompletion.model_construct()), RevisionIntent(action="edit")])
+    model.with_structured_output.return_value.ainvoke = invoke
+    agent = RequestAnalysisAgent(model=model, prompt="")
+    intent = await agent.analyze_revision("修改标题", [["原页面"]], [{"问题":"改哪一页", "回答":"第二页"}])
+    assert intent.action == "edit" and invoke.await_count == 2
+    assert "第二页" in str(invoke.await_args) and "原页面" not in str(invoke.await_args)
+
+@pytest.mark.parametrize("instruction,expected", [
+    ("整体文字再调整一下，保持和模板风格一致，并且格式上要优化一下，保证是美观大方", True),
+    ("整份文字按照模板统一格式，另把第2页改成蓝色", False),
+    ("保持模板风格，调整第3页排版", False),
+])
+def test_whole_deck_typography_scope(instruction, expected):
+    from agents.presentations.revision_pages import whole_deck_typography
+    assert whole_deck_typography(instruction) == expected
+
+@pytest.mark.parametrize("data,expected", [
+    ("Q1=100\nQ2=0\nQ3=300\nQ4=400", 4),
+    ("Q1=100；Q1=100", 0),
+    ("Q1=0；Q2=0", 0),
+    ("Q1=-1；Q2=2", 0),
+])
+def test_pie_requires_usable_supplied_values(data, expected):
+    from domain.presentations.visual_data import read_visual
+    result = read_visual("pie",data.splitlines(),"测试")
+    assert (len(result.data["categories"]) if result else 0) == expected

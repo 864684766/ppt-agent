@@ -1,5 +1,6 @@
 """基于资料生成的分页大纲；不代表已生成PPT文件。"""
 
+from models.presentations.slide_visual import SlideVisual
 from typing import Annotated, Literal
 from pydantic import BaseModel, Field, model_validator
 
@@ -14,6 +15,7 @@ class OutlineBullet(BaseModel):
 class OutlineSlide(BaseModel):
     """按列表顺序展示的一页；封面或结束页允许没有事实要点。"""
 
+    visual: SlideVisual | None = Field(default=None, description="用户确认的结构化展示数据。留空时从要点和标题推断。")
     role: Literal["cover", "content", "closing"] = Field(description="页面用途：封面、内容或结束页。")
     title: str = Field(min_length=1, pattern=r"\S", description="该页的简短标题。")
     bullets: list[OutlineBullet] = Field(description="页面的事实要点；封面和结束页可为空。")

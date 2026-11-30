@@ -101,3 +101,23 @@
 .production-status button:hover,.production-status button:active{transform:none;translate:none;background:#f2eff5;border-color:#aba2b4}
 .production-status button:focus-visible{outline:2px solid #847093;outline-offset:2px}
 @media(max-width:520px){.production-status{gap:8px;padding:12px}.production-actions{grid-column:2/-1}.production-status form{grid-column:1/-1}}
+
+.preview-loading{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;border:1px solid #e6e0e8;border-radius:14px;background:radial-gradient(ellipse at center,#fff 12%,#f5f2f6);color:#655b6d;font-size:14px}
+.preview-slide-placeholder{box-sizing:border-box;width:104px;aspect-ratio:16/9;padding:14px 16px;border:1px solid #d3c9db;border-radius:7px;background:white;box-shadow:4px 4px 0 #eae4ef,0 7px 18px #48325412}
+.preview-slide-placeholder i{display:block;width:84%;height:4px;margin:4px 0;background:#ddd5e3;border-radius:4px;animation:preview-pulse 1.7s ease-in-out infinite alternate}
+.preview-slide-placeholder i:first-child{width:50%;height:6px;background:#927da1}
+.preview-slide-placeholder i:last-child{width:68%}
+@keyframes preview-pulse{to{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.preview-slide-placeholder i{animation:none}}
+
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none){
+  @supports (background-clip:text){
+    .production-status[data-state=running] .production-copy p{
+      width:fit-content;max-width:100%;
+      background-image:linear-gradient(100deg,#554760 25%,#825899 45%,#456581 55%,#554760 75%);
+      background-size:240% 100%;background-clip:text;color:transparent;
+      animation:production-step-gradient 2.8s linear infinite;
+    }
+  }
+}
+@keyframes production-step-gradient{from{background-position:120% center}to{background-position:-52% center}}

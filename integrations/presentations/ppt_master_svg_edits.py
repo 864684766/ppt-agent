@@ -1,0 +1,61 @@
+"""对 ppt-master 导入的目标 SVG 应用经校验的反馈，导出统一交给技能。"""
+from lxml import etree
+
+SVG = "{http://www.w3.org/2000/svg}"
+
+
+def update_svg(path, edits):
+    tree = etree.parse(path, etree.XMLParser(resolve_entities=False, no_network=True))
+    root = tree.getroot()
+    _, _, width, height = map(float, root.get("viewBox").split())
+    for edit in edits:
+        if edit.shape_id is None:
+            if not edit.color or edit.model_dump(exclude_none=True).keys() - {"color","page"}:
+                raise ValueError("背景需指定单一颜色")
+            rect = etree.Element(SVG+"rect", id="revision-background", x="0", y="0", width=str(width), height=str(height), fill=edit.color)
+            # 初始满幅图片或矩形可能承载背景；让新颜色置于背景之上、页面对象之下。
+            first = next((child for child in root if child.get("data-pptx-source-ref","").startswith("slide:")), None)
+            root.insert(root.index(first) if first is not None else 0, rect)
+            continue
+        matches = root.xpath(".//*[@data-pptx-source-ref=$ref]", ref=f"slide:{edit.shape_id}")
+        if len(matches) != 1:
+            raise ValueError("找不到可编辑的模板对象")
+        obj = matches[0]
+        text_nodes = list(obj.iter(SVG+"text"))
+        if any(value is not None for value in (edit.text,edit.color,edit.size,edit.font)) and not text_nodes:
+            raise ValueError("对象没有文字")
+        if edit.text is not None:
+            node = text_nodes[0]
+            for child in list(node):
+                node.remove(child)
+            node.text = edit.text
+            for extra in text_nodes[1:]:
+                extra.getparent().remove(extra)
+            text_nodes = [node]
+        for text in text_nodes:
+            for node in text.iter():
+                for key, value in (("fill",edit.color),("font-family",edit.font),("font-size",edit.size and edit.size*96/72)):
+                    if value is not None:
+                        node.set(key,str(value))
+        if any(v is not None for v in (edit.x,edit.y,edit.width,edit.height)):
+            if obj.getparent() is not root or not obj.get("data-pptx-frame"):
+                raise ValueError("只能移动具有页面坐标的顶层对象")
+            x,y,w,h = map(float,obj.get("data-pptx-frame").split())
+            nx,ny,nw,nh = [old if v is None else v*96 for v,old in zip((edit.x,edit.y,edit.width,edit.height),(x,y,w,h))]
+            if nw<=0 or nh<=0 or nx+nw>width+.1 or ny+nh>height+.1 or w<=0 or h<=0:
+                raise ValueError("位置或尺寸超出可编辑范围")
+            # 外层坐标变换同步移动形状几何与文字。平移时保留字号与比例。
+            if obj.get("data-pptx-prst") == "rect" and text_nodes:
+                obj.set("data-pptx-frame", f"{nx:.2f} {ny:.2f} {nw:.2f} {nh:.2f}")
+                for child in obj:
+                    if child.get("data-pptx-part") == "geometry" and child.tag == SVG+"path":
+                        child.set("d", f"M {nx} {ny} L {nx+nw} {ny} L {nx+nw} {ny+nh} L {nx} {ny+nh} Z")
+                for node in text_nodes:
+                    for label in node.iter():
+                        for axis, old, new, ratio in (("x",x,nx,nw/w),("y",y,ny,nh/h)):
+                            if axis in label.attrib:
+                                label.set(axis,str(round(new+(float(label.get(axis))-old)*ratio,2)))
+            else:
+                obj.set("transform", f"matrix({nw/w} 0 0 {nh/h} {nx-x*nw/w} {ny-y*nh/h}) " + obj.get("transform",""))
+    tree.write(path,encoding="utf8")
+

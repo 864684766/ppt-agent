@@ -27,7 +27,7 @@
 
 单进程保存任务进度和待回答问题，浏览器工作区保存本轮版本列表。每次任务独占临时目录，通过结构检查后发布到 data/generated_presentations。后续修改始终从指定编号起步。取消后停止发布，正在执行的下载、转换或工作线程可能等待各自返回后才释放文件。模型、对象存储和转换的等待时间分别取 LLM_TIMEOUT_SECONDS、S3_TIMEOUT_SECONDS、GOTENBERG_TIMEOUT_SECONDS。任务等待用户回答期间可以取消。服务重启会清除任务状态。
 
-制作 Agent 获取 inspect_template 的结构事实。多页模板固定首尾参考页，LangChain 结合各张正文大纲与模板结构逐页匹配，必要时核对候选页面图像。单一参考页可直接使用。零页模板用 create_template_page 创建参考页，目标为 8–12 页且缺少参考页时使用 complete_template，其余按确认的大纲长度构建。build_presentation 复制实际形状及图片，check_presentation 按本次大纲页数检查文件。样式反馈读取当前成品的页码和 shape_id，支持文字、文字颜色、字体、字号、顶层对象位置及尺寸、纯色页背景。追加复用 create_template_page，以当前成品已有版式在末尾追加文字页。
+制作 Agent 读取模板结构，按大纲确定参考页。ppt-master 导入模板、校验页面并导出成品。生成、追加和反馈修改均在交付前运行技能脚本 pptx_delivery_check.py，核对包内关系和实际页数。宿主保留 50 MiB 文件及 100 MiB 解压限额，技能给出的字体可移植性等提示允许交付。
 
 断点可放在 presentation_routes.submit_build、ProductionJobs._run、PresentationAgent.build、PresentationAgent.feedback、PresentationAgent.append。日志中制作 task_id 可与请求和操作编号一起定位。
 
@@ -36,7 +36,6 @@
 - 真实模板库、供应商模型及 Gotenberg。以公司模板生成两页学习安排，修改第 2 页正文为 18 磅深蓝色，追加复盘页得到 3 页。三次下载并解析文件，核对模板图片、文字、颜色与 PDF 页数。渲染抽查可见蓝色页眉及右上角公司徽标。
 - Edge。仅回放聊天大纲输入，构建、转换、下载入口及追加操作使用真实服务。检查未选模板和空白页标题时的前端提示、编辑页标题、三视图切换及两个版本列表。
 - WPS。通过 COM 只读打开最终 3 页 PPTX。当前机器 PowerPoint.Application 同样指向 WPS，微软 PowerPoint 的独立验证待有该程序的环境完成。
-- 离线工作流覆盖取消、澄清、独立发布、零页模板创建、补全到 8 页。工具测试覆盖 schema 与真实文件结果。运行 `uv run --locked pytest -q tests/test_production_workflow.py tests/test_complete_template.py tests/test_inspect_template.py tests/test_create_template_page.py tests/test_build_presentation.py tests/test_check_presentation.py`。前端运行 `npm.cmd --prefix frontend run build` 与 `node --experimental-strip-types --test frontend/tests/*.test.mjs`。
 - 模型实测覆盖模板参考页选择和对象定位。工具执行顺序由运行时按模板结构及操作类型约束。动画、带复杂关联的媒体参考页、组合内部坐标变换以及所有模板的文字溢出，仍按实际文件逐案核对。
 
 ## 用可替换的大纲直接调试制作
@@ -52,3 +51,15 @@
 预览页统一提交 POST /ppt-agent/v1/presentations/{artifact_id}/feedback，JSON 请求体可用 {"instruction":"增加一页周末复盘"}。任务成功后使用返回的 artifact_id 提交下一句，例如“把最后一页的标题改为每周回顾”。返回 awaiting_user 时向同一任务的 /answer 提交回答。生产入口通过技能工具发现、读取 ppt-master，导入所选模板、填充页面、检查并导出。
 
 POST /ppt-agent/v1/chat/stream 沿用现有表单。例如发送 message=做一份健身PPT，检查 result.analysis.plan 的 source_mode=skill、skill_id=fitness-nutrition，以及 outline 和 summary_inputs 中的技能引用。只根据上传文件整理时走文件流程。技能分支使用本地说明指导内容创作。
+
+预览渲染期间展示幻灯片加载占位。反馈意图只传页内文字摘要，遇到输出截断或等待超时后精简重试一次。编辑计划以最多 24 个目标为一批（每页背景也算一个目标），输出截断时仅二分当前批次。所有操作校验完毕后一次写入当前成品的副本。
+
+从制作任务编号找到 request_id 后，可按 request_id 查看 revision_intent_start、revision_intent_recovery、revision_batch_start 和 revision_batch_length。输入字符数为本地计数。截断的 prompt_tokens、completion_tokens、reasoning_tokens 来自供应商，缺失显示 unknown。
+
+模板文字排版为全角字形及粗体预留宽度，空间不足时使用较宽文本区。制作中的步骤说明使用渐变动画。按任务关联日志查询 ppt_master_step_failed 确认失败脚本，ppt_master_quality_error 包含输出页码及可识别的横向溢出百分比。
+
+当前制作、追加与编辑通过 PptMasterRenderer 调用 ppt-master。检查模板和检查成品负责读取。RevisionIntent.pages 是目标页码列表（从 1 起，默认空），layout_only 默认 false。反馈优先定位用户引用的真实页，确认标题正文重叠且仅要求重排时直接计算位置，其他操作按目标页分批。
+
+整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。
+
+OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。

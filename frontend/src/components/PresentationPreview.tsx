@@ -25,6 +25,9 @@ export function PresentationPreview({ id, title, stale, rebuild, busy }: {
     <header><h2>{title}</h2><a className="preview-download" href={'/ppt-agent/v1/presentations/' + id + '/download'} download><Download size={16} aria-hidden="true" />下载 PPTX</a></header>
     {stale && <p>大纲或模板已更新。 <Button disabled={busy} onClick={rebuild}>重新构建</Button></p>}
     {error ? <p role="alert">{error} <Button onClick={() => setRetry(n => n + 1)}>重试预览</Button></p>
-      : url ? <iframe title="PPT 页面预览" src={url} /> : <p role="status">正在渲染演示文稿…</p>}
+      : url ? <iframe title="PPT 页面预览" src={url} /> : <div className="preview-loading" role="status">
+          <div className="preview-slide-placeholder" aria-hidden="true"><i /><i /><i /></div>
+          <span>正在渲染演示文稿…</span>
+        </div>}
   </section>
 }

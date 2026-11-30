@@ -1,0 +1,58 @@
+"""按真实页码和对象编号分批生成编辑操作，每批只负责自己的目标。"""
+import asyncio
+import json
+import logging
+from time import perf_counter
+from collections import deque
+
+from diagnostics.model_length_usage import length_usage
+
+from openai import LengthFinishReasonError
+
+from models.presentations.production_task import FeedbackPlan
+
+
+logger = logging.getLogger(__name__)
+
+
+async def plan_feedback_batches(decide, progress, pages, request, selected=None):
+    """返回完整操作列表及待澄清问题。超长批次二分，最小批仍超长则交由用户补充。"""
+    pending = deque()
+    for number in dict.fromkeys(selected or range(1, len(pages) + 1)):
+        targets = [(number, {"id": None, "type": "页面背景"})]
+        targets.extend((number, item) for item in pages[number - 1])
+        pending.extend(targets[i:i + 24] for i in range(0, len(targets), 24))
+    edits = []
+    prompt = ("结合总页数、用户要求和澄清记录，只输出本批涉及的修改。page 是原始页码，shape_id 是对象 id，"
+              "背景只填 color。位置尺寸单位英寸，字号单位磅。不涉及本批时返回空 edits。"
+              "确实需要用户澄清时填 question。一个对象的属性尽量合并。")
+    attempt = 0
+    while pending:
+        batch = pending.popleft()
+        progress(f"编排第 {batch[0][0]} 至 {batch[-1][0]} 页的修改")
+        attempt += 1
+        payload = {**request, "总页数": len(pages), "本批目标": batch}
+        started = perf_counter()
+        logger.info("event=revision_batch_start batch=%d pages=%d-%d targets=%d payload_chars=%d",
+                    attempt, batch[0][0], batch[-1][0], len(batch), len(json.dumps(payload, ensure_ascii=False)))
+        try:
+            async with asyncio.timeout(40):
+                plan = await decide(FeedbackPlan, prompt, payload)
+            logger.info("event=revision_batch_reply batch=%d edits=%d needs_answer=%s elapsed_ms=%.0f",
+                        attempt, len(plan.edits), bool(plan.question), (perf_counter() - started) * 1000)
+        except LengthFinishReasonError as error:
+            logger.warning("event=revision_batch_length batch=%d next=%s elapsed_ms=%.0f prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s",
+                           attempt, "split" if len(batch) > 1 else "ask", (perf_counter() - started) * 1000, *length_usage(error))
+            middle = len(batch) // 2
+            if not middle:
+                return [], f"第 {batch[0][0]} 页单个对象的修改仍超过模型输出上限，请缩短替换文本或简化本轮要求。"
+            pending.appendleft(batch[middle:])
+            pending.appendleft(batch[:middle])
+            continue
+        if plan.question:
+            return [], plan.question
+        allowed = {(page, obj["id"]) for page, obj in batch}
+        if any((op.page, op.shape_id) not in allowed for op in plan.edits):
+            return [], "请确认要修改的页码和对象，当前操作与页面对象不对应。"
+        edits.extend(plan.edits)
+    return edits, ""

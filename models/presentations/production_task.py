@@ -1,4 +1,5 @@
 """制作、用户反馈及产物版本的公开契约。"""
+from models.presentations.slide_visual import VisualKind
 from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
@@ -50,6 +51,10 @@ class ProjectionCopy(BaseModel):
 class RevisionIntent(BaseModel):
     """当前成品的单次自然语言反馈，可进入澄清后再分析。"""
     action: Literal["append", "edit", "clarify"] = Field(description="新增一页、修改已有页面或询问用户。")
+    visual_kind: VisualKind | None = Field(default=None, description="新增或替换整页展现形式时选择列表、表格或技能图表类型，否则为空。")
+    pages: list[int] = Field(default_factory=list, description="编辑涉及的真实页码，从1起；整份或无法定位时为空。")
+    template_typography: bool = Field(default=False, description="整份演示文稿采用当前模板风格统一文字格式，且无改写文案、指定样式值或其他操作。")
+    layout_only: bool = Field(default=False, description="只要求优化排版、分隔标题正文且无指定颜色、文字或坐标时为真。")
     title: str = Field(default="", max_length=200, description="新增页标题，append 时必填。")
     body: str = Field(default="", max_length=1000, description="新增页正文，可为空。")
     question: str = Field(default="", max_length=500, description="clarify 时向用户提出的具体问题。")

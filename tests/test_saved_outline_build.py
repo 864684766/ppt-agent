@@ -27,8 +27,7 @@ async def test_build_from_saved_outline(tmp_path):
     deck = Presentation(output)
     assert len(deck.slides) == count == len(payload.outline.slides)
     for slide, expected in zip(deck.slides, payload.outline.slides, strict=True):
-        from integrations.presentations.presentation_text_writer import _text_shapes
-        text = "\n".join(s.text for s in _text_shapes(slide.shapes))
+        text = "\n".join(s.text for s in slide.shapes if s.has_text_frame)
         assert expected.title in text
         assert all(b.content in text for b in expected.bullets)
     print("生成文件：", output)

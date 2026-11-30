@@ -77,15 +77,12 @@ rapidocr3.10.0/onnxruntime1.31.1已锁定实装，Windows真实图片验证通�
 
 PdfDocumentReader可注入ImageTextRecognizer/PdfPageRenderer，API按PDF格式组装。原生文字提取释放PDFium锁后，再逐页渲染无文字页并OCR，继续正文限额。每次请求复用一个OCR实例，非PDF不受影响；未实现同页混合图片识别或全局模型缓存。当前行为以[PDF OCR说明](../docs/调试/PDF文字与OCR调试说明.md)为准，此前未OCR是历史状态。
 
-## PPTX产物检查（2026-11-06）
+## PPTX 成品交付
 
-LocalPresentationChecker放templates/以复用现有PPT接入分组；协议位于domain/presentations，数据位于models/presentations。宿主注入编号/路径及页数、大小要求，检查器有界读取并直接复用validate_office_package，再读取实际页数和文字存在性，不创建模型、渲染或OCR。对不合格文件返回规则报告，不可读取/未登记报安全执行错误。详见[检查工具说明](../docs/调试/check_presentation调试说明.md)。
+制作适配器执行 ppt-master 的交付检查并读取实际页数。报告供宿主内部使用。
 
-`templates/local_template_completer.py`：按计划复制原模板参考页及支持的图形、文字、图片并另存；目标总页数8至12。`template_slide_copy.py`负责复制和重映射图片关联；不自动设计页面，复杂关联会拒绝。字段和测试见 `docs/调试/complete_template调试说明.md`。
 
-`templates/local_template_page_creator.py`：按输入方案创建可编辑文字框和矩形。`template_file_operations.py`供补全和页面创建共用PPTX限量读取、包校验和另存；不会自动连接Agent或登记输出文件。
 
-`templates/local_presentation_builder.py`：复用模板加载、页面复制和另存，按已确认计划输出成品页；`presentation_text_writer.py`递归定位页面文字框。该功能不调用成品检查或验证内容真实性；复杂资源、视觉及示例文字限制见 `docs/调试/build_presentation调试说明.md`。
 
 `presentations/`分类存放成品内容绘制模块，`presentation_element_dispatcher.py`按type分发文字、图片、视频、音频、图表、表格和列表；媒体字节按宿主编号注入，不允许模型传任意路径。表格及列表绘制由build_presentation复用，已移除独立工具。
 
@@ -112,3 +109,5 @@ presentations/outline_compiler.py 将确认的大纲写为可编辑 PPTX，模�
 制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
 
 presentations/ppt_master_renderer.py 通过项目技能工具发现和读取 ppt-master，调用其模板导入、逐页 SVG 检查与原生 PPTX 导出脚本。
+
+当前制作、追加与编辑通过 PptMasterRenderer 调用 ppt-master。检查模板和检查成品负责读取。RevisionIntent.pages 是目标页码列表（从 1 起，默认空），layout_only 默认 false。反馈优先定位用户引用的真实页，确认标题正文重叠且仅要求重排时直接计算位置，其他操作按目标页分批。

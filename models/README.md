@@ -28,14 +28,6 @@
 | 技能 | read_skill输入与公开输出 | ReadSkillInput、ReadSkillOutput | [read_skill_contract.py](skills/read_skill_contract.py) |
 | 模板 | 模板结构事实与嵌套对象 | TemplateStructure、TemplateSlide、TemplateLayout、TemplateMaster、TemplateShape | [template_structure.py](templates/template_structure.py) |
 | 模板 | inspect_template输入与公开输出 | InspectTemplateInput、InspectTemplateOutput | [inspect_template_contract.py](templates/inspect_template_contract.py) |
-| 模板 | complete_template输入、补页计划及公开输出 | CompleteTemplateInput、TemplatePagePlan、CompleteTemplateOutput、CompletedTemplatePage | [complete_template_contract.py](templates/complete_template_contract.py) |
-| 模板 | create_template_page输入、绘制对象与公开结果 | CreateTemplatePageInput、PageElement、CreateTemplatePageOutput | [create_template_page_contract.py](templates/create_template_page_contract.py) |
-| 成品 | build_presentation输入、逐页计划、文字替换及结果 | BuildPresentationInput、PresentationPagePlan、TextReplacement、BuildPresentationOutput、BuiltPresentationPage | [build_presentation_contract.py](presentations/build_presentation_contract.py) |
-| 成品 | 混合内容方案 | TextElement、ImageElement、VideoElement、AudioElement、ChartElement、ChartSeries、TableElement、ListElement、PresentationPageElement | [presentation_page_element.py](presentations/presentation_page_element.py) |
-| 成品 | 图表坐标轴和整体显示样式 | ChartAxisStyle、ChartDisplayStyle | [presentation_chart_style.py](presentations/presentation_chart_style.py) |
-| 成品 | 表格绘制方案 | PresentationTablePlan | [presentation_table_plan.py](presentations/presentation_table_plan.py) |
-| 成品 | 列表绘制方案 | PresentationListPlan、PresentationListItem | [presentation_list_plan.py](presentations/presentation_list_plan.py) |
-| 成品 | 位置、尺寸及颜色输入 | PresentationBox、Color | [presentation_object_geometry.py](presentations/presentation_object_geometry.py) |
 | 对话 | HTTP 对话请求 | ChatRequest | [chat_request.py](chat/chat_request.py) |
 | 对话 | 接收层内部问题与附件 | ChatSubmission、ChatAttachmentInput | [chat_request.py](chat/chat_request.py) |
 | 对话 | 附件读取公开响应和安全错误 | ChatReadResponse、ChatAttachmentResponse、ChatErrorDetail、ChatErrorResponse | [chat_response.py](chat/chat_response.py) |
@@ -188,9 +180,9 @@ S3TemplateFileReader通过TemplateFileReader协议返回bytes，不创建HTTP模
 
 未新增类型或字段。DocumentBlock.text允许来自本地OCR，DocumentContent.pages_without_text表示本次读取后仍无文字的页（PDF启用OCR时为OCR后）；page保留原PDF页码。OCR区域结果由PDF读取器内部消费，不直接成为HTTP输出。本地OCR不是云端视觉大模型调用。见[PDF OCR说明](../docs/调试/PDF文字与OCR调试说明.md)。
 
-## PPTX检查工具（2026-11-06）
+## PPTX 成品交付
 
-[presentations/check_presentation_contract.py](presentations/check_presentation_contract.py)集中定义CheckPresentationInput（模型输入artifact_id）、CheckPresentationOutput及PresentationCheckItem（检查器创建、工具公开）。输入由Pydantic校验，TypedDict结果只描述类型；工具不公开宿主路径/SDK对象。passed只覆盖本轮必过规则；未知值null，未实现规则not_checked。PresentationChecker协议和PresentationCheckError在domain/presentations。字段详见[字段清单](../docs/Store清单.html#presentation-check-fields)及[调试说明](../docs/调试/check_presentation调试说明.md)。
+制作适配器执行 ppt-master 的交付检查并读取实际页数。报告供宿主内部使用。
 
 网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据；`WebPageExtraction` 是单页模型提炼，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
 
@@ -274,3 +266,9 @@ PresentationBuildRequest 和 PresentationBuildResponse 在 models/presentations/
 presentations/production_task.py 中的 RevisionIntent 是 RequestAnalysisAgent 创建、PresentationAgent 消费的内部预览反馈意图，仅用于追加、编辑和澄清。
 
 大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。
+
+当前制作、追加与编辑通过 PptMasterRenderer 调用 ppt-master。检查模板和检查成品负责读取。RevisionIntent.pages 是目标页码列表（从 1 起，默认空），layout_only 默认 false。反馈优先定位用户引用的真实页，确认标题正文重叠且仅要求重排时直接计算位置，其他操作按目标页分批。
+
+整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。
+
+OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
