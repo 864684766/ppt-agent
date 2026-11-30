@@ -32,11 +32,20 @@ def test_tool_calling_json() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tool_result_with_real_template() -> None:
+async def test_tool_result_with_real_template(tmp_path: Path) -> None:
     """读取真实模板，复制参考页至指定总页数，输出供人工查看的新文件。"""
     candidates = sorted(p for p in (PROJECT_ROOT / "ppt-demo").glob("*.pptx") if not p.name.startswith("~$"))
     path = TEMPLATE_PATH if TEMPLATE_PATH is not None else (candidates[0] if candidates else None)
     assert path is not None, "请填写TEMPLATE_PATH或在ppt-demo中放入PPTX。"
+    # 演示目录可能只有完整模板。截取前四张真实参考页作为残缺模板样本，原件保留。
+    if TEMPLATE_PATH is None and len(Presentation(path).slides) >= TARGET_SLIDE_COUNT:
+        sample = Presentation(path)
+        ids = sample.slides._sldIdLst
+        for entry in list(ids)[SOURCE_SLIDE_NUMBER:]:
+            sample.part.drop_rel(entry.rId)
+            ids.remove(entry)
+        path = tmp_path / "partial.pptx"
+        sample.save(path)
     original_bytes = path.read_bytes()
     tool = create_complete_template_tool(completer=LocalTemplateCompleter(
         templates={"demo-template": path}, output_directory=OUTPUT_DIRECTORY,

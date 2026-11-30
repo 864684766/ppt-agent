@@ -1,0 +1,47 @@
+"""制作、用户反馈及产物版本的公开契约。"""
+from typing import Literal
+from uuid import UUID
+from pydantic import BaseModel, Field
+
+
+class ProductionTask(BaseModel):
+    task_id: UUID = Field(description="本进程内的制作任务编号，供查询进度和取消。")
+    status: Literal["running", "awaiting_user", "completed", "failed", "cancelled"] = Field(description="当前任务状态。")
+    message: str = Field(description="安全进度、询问或失败原因。")
+    artifact_id: UUID | None = Field(default=None, description="完成后可下载或预览的独立文件编号。")
+    parent_id: UUID | None = Field(default=None, description="反馈操作使用的原版本编号，首次生成为空。")
+    slide_count: int | None = Field(default=None, description="成功生成的实际页数。")
+
+
+class FeedbackRequest(BaseModel):
+    instruction: str = Field(min_length=1, max_length=2000, pattern=r"\S", description="对当前版本的修改、追加页说明，或对制作 Agent 的补充回答。")
+
+
+class LayoutChoice(BaseModel):
+    references: list[int] = Field(description="按输入正文页顺序排列的模板实际页码，每张正文一项，同一参考页可重复使用。")
+    visual_pages: list[int] = Field(default_factory=list, description="结构不足以区分时需要视觉核对的候选页码，通常为空。")
+
+
+class ObjectEdit(BaseModel):
+    page: int = Field(ge=1, description="成品中的实际页码，从1起。")
+    shape_id: int | None = Field(default=None, description="该页对象编号。修改页背景时留空。")
+    text: str | None = Field(default=None, max_length=4000, description="替换文本，空串表示清空。")
+    color: str | None = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$", description="文字颜色，背景操作时为纯色背景。")
+    font: str | None = Field(default=None, min_length=1, max_length=100, description="字体名称。")
+    size: float | None = Field(default=None, ge=6, le=96, description="字号，单位磅。")
+    x: float | None = Field(default=None, ge=0, description="顶层对象距页面左边的英寸数。")
+    y: float | None = Field(default=None, ge=0, description="顶层对象距页面顶边的英寸数。")
+    width: float | None = Field(default=None, gt=0, description="新宽度，英寸。")
+    height: float | None = Field(default=None, gt=0, description="新高度，英寸。")
+
+
+class FeedbackPlan(BaseModel):
+    question: str = Field(default="", description="对象或要求不明确时要向用户询问的具体问题。")
+    edits: list[ObjectEdit] = Field(default_factory=list, max_length=200, description="已定位的样式或文字修改列表。")
+
+class AppendPageRequest(BaseModel):
+    title: str = Field(min_length=1,max_length=200,pattern=r"\S",description="追加到成品末尾的页面标题。")
+    body: str = Field(default="",max_length=1000,description="该页可编辑正文，允许换行或留空。")
+
+class ProjectionCopy(BaseModel):
+    pages: list[list[str]] = Field(description="按所给页面顺序，每页1至4条独立、简短的演示要点，每条最多48个字符。")

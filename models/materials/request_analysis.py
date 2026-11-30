@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 class RequestAnalysis(BaseModel):
     """资料来源和顺序建议；不是工具调用或已经执行的工作流。"""
 
+    schedule_kind: Literal["week", "day", "phases", "none"] | None = Field(default=None, description="本轮交付的行动计划形式：一周、一天、其他周期或阶段、普通介绍。省略时按明确措辞兼容旧计划。")
     source_mode: Literal["file", "web", "both", "existing", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料，或尚不能确定。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(description="单一来源、两者并行、先文件后网页或尚不能确定。")
     needs_clarification: bool = Field(description="是否缺少开始处理所必需的信息。")

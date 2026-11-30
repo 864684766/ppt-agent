@@ -19,7 +19,7 @@ from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeo
 from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from domain.materials.material_outline_draft import draft_from_material_points
-from domain.materials.weekly_plan import requests_weekly_plan
+from domain.materials.weekly_plan import explicit_schedule_kind
 from models.outlines.presentation_outline import PresentationOutline
 from models.materials.material_summary import MaterialMergedPoint, MaterialSummary
 from domain.materials.material_summary_inputs import file_summary_points, web_summary_points
@@ -256,8 +256,12 @@ class MaterialCollectionWorkflow:
             return {"summary_inputs": []}
         notify_progress("summarize")
         publish_outline_preview(points)
-        if requests_weekly_plan(state["question"]):
-            return await self._weekly_outline(state, points, partial_inputs)
+        plan = (state.get("analysis") or {}).get("plan") or {}
+        kind = plan.get("schedule_kind") or explicit_schedule_kind(state["question"])
+        if kind != "none":
+            plan = {**plan, "schedule_kind": kind}
+            result = await self._schedule_outline(state, points, partial_inputs, kind)
+            return {**result, "analysis": {**state["analysis"], "plan": plan}}
         try:
             summary = await self._summary.summarize(question=self._turn_question(state), points=points,
                 final=True, target_count=self._source_target(state), use_current=state["use_current"])
@@ -284,7 +288,7 @@ class MaterialCollectionWorkflow:
         return {"summary": summary.model_dump(exclude={"outline"}), "outline": summary.outline.model_dump() if summary.outline else None,
                 "outline_error": None, "summary_inputs": partial_inputs}
 
-    async def _weekly_outline(self, state: MaterialCollectionState, points: list[MaterialInputPoint], inputs: list[dict]) -> dict:
+    async def _schedule_outline(self, state: MaterialCollectionState, points: list[MaterialInputPoint], inputs: list[dict], kind: str) -> dict:
         """追加时复用前版页面。失败保留资料并说明周计划仍未生成。"""
         previous = state.get("prior_outline")
         append = any(word in state["question"] for word in ("追加", "加上", "补充", "增加", "添加"))
@@ -293,19 +297,19 @@ class MaterialCollectionWorkflow:
             old = [MaterialInputPoint.model_validate(p) for p in state["prior_inputs"]]
             base = draft_from_material_points(old).outline
         try:
-            slide = await self._summary.weekly_plan(self._turn_question(state), points)
+            slide = await self._summary.schedule_plan(self._turn_question(state), points, kind)
             outline = PresentationOutline(title=base.title if base else slide.title,
                                           slides=[*(base.slides if base else []), slide])
         except Exception as error:
             logger.error("event=weekly_plan_failed error_location=%s", safe_error_location(error))
-            cause = "模型等待超时" if isinstance(error, (TimeoutError, OpenAITimeoutError)) else "未取得可用的七天安排"
+            cause = "模型等待超时" if isinstance(error, (TimeoutError, OpenAITimeoutError)) else "未取得可用的行动安排"
             fallback = draft_from_material_points(points)
             saved = base or fallback.outline
             if base:
                 fallback.points = [MaterialMergedPoint(content=b.content, point_ids=b.point_ids)
                                    for page in base.slides for b in page.bullets]
-            return {"status": "interrupted", "message": f"每周计划未生成（{cause}），已保留可用资料。",
-                    "outline_error": "weekly_plan_failed", "summary_inputs": inputs,
+            return {"status": "interrupted", "message": f"行动计划未生成（{cause}），已保留可用资料。",
+                    "outline_error": "weekly_plan_failed" if kind == "week" else "schedule_failed", "summary_inputs": inputs,
                     "summary": fallback.model_dump(exclude={"outline"}), "outline": saved.model_dump() if saved else None}
         merged = [MaterialMergedPoint(content=b.content, point_ids=b.point_ids) for s in outline.slides for b in s.bullets]
         return {"outline": outline.model_dump(), "summary": MaterialSummary(points=merged, issues=[]).model_dump(exclude={"outline"}),
@@ -392,7 +396,7 @@ class MaterialCollectionWorkflow:
                   "source_count": len(sources) if state["outline"] or state["status"] != "interrupted" else None,
                   "target_source_count": target, "issues": issues}
         if state["outline"]:
-            if state["outline_error"] == "weekly_plan_failed":
+            if state["outline_error"] in {"weekly_plan_failed", "schedule_failed"}:
                 return {"status": "interrupted", "message": state["message"], "report": report, "waiting_question": None}
             if state["outline_error"]:
                 reason = {"model_timeout": "超时", "model_connection": "连接失败",

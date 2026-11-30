@@ -1,0 +1,100 @@
+"""大纲编译、成品下载和真实页面预览。"""
+import asyncio
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+import httpx
+
+from api.presentations.production_runtime import production_agent, build_operation
+from models.presentations.production_task import AppendPageRequest, FeedbackRequest, ProductionTask
+from config.settings import PROJECT_ROOT, Settings
+from domain.templates.presentation_pdf_converter_contract import PresentationConversionError
+from integrations.templates.gotenberg_converter import GotenbergPdfConverter
+from models.presentations.presentation_build_request import PresentationBuildRequest, PresentationBuildResponse
+
+router = APIRouter(prefix="/presentations", tags=["演示文稿"])
+_directory = PROJECT_ROOT / "data" / "generated_presentations"
+
+
+def _file(artifact_id: UUID):
+    path = _directory / f"{artifact_id}.pptx"
+    if not path.is_file():
+        raise HTTPException(404, detail={"message": "找不到这份演示文稿。"})
+    return path
+
+
+@router.post("/tasks", response_model=ProductionTask, status_code=202)
+async def submit_build(body: PresentationBuildRequest, request: Request):
+    """立即返回任务编号，后续轮询实际阶段或回答澄清问题。"""
+    return request.app.state.production_jobs.submit(build_operation(body))
+
+
+@router.get("/tasks/{task_id}", response_model=ProductionTask)
+async def task_status(task_id: UUID, request: Request):
+    return request.app.state.production_jobs.get(task_id)
+
+
+@router.delete("/tasks/{task_id}", response_model=ProductionTask)
+async def cancel_task(task_id: UUID, request: Request):
+    return request.app.state.production_jobs.cancel(task_id)
+
+
+@router.post("/tasks/{task_id}/answer", response_model=ProductionTask)
+async def answer_task(task_id: UUID, body: FeedbackRequest, request: Request):
+    return request.app.state.production_jobs.answer(task_id,body.instruction)
+
+
+@router.post("", response_model=PresentationBuildResponse, status_code=201)
+async def build_presentation(body: PresentationBuildRequest, request: Request):
+    """兼容同步等待入口。需澄清时返回任务编号，客户端可转为轮询。"""
+    jobs = request.app.state.production_jobs
+    task = jobs.submit(build_operation(body))
+    while task.status == "running":
+        await asyncio.sleep(.2)
+    if task.status != "completed":
+        raise HTTPException(409 if task.status == "awaiting_user" else 502,
+                            detail={"task_id":str(task.task_id),"message":task.message})
+    return PresentationBuildResponse(artifact_id=task.artifact_id,slide_count=task.slide_count)
+
+
+@router.post("/{artifact_id}/feedback", response_model=ProductionTask, status_code=202)
+async def revise(artifact_id: UUID, body: FeedbackRequest, request: Request):
+    source = _file(artifact_id)
+    async def run(folder, progress, ask):
+        async with production_agent(folder,progress,ask) as agent:
+            return await agent.feedback(source,body.instruction)
+    return request.app.state.production_jobs.submit(run,parent=artifact_id)
+
+
+@router.post("/{artifact_id}/pages", response_model=ProductionTask, status_code=202)
+async def append_page(artifact_id: UUID, body: AppendPageRequest, request: Request):
+    source = _file(artifact_id)
+    async def run(folder, progress, ask):
+        async with production_agent(folder,progress,ask) as agent:
+            return await agent.append(source,body.title,body.body)
+    return request.app.state.production_jobs.submit(run,parent=artifact_id)
+
+
+@router.get("/{artifact_id}/download")
+def download_presentation(artifact_id: UUID) -> FileResponse:
+    """下载已生成的可编辑 PowerPoint 文件。"""
+    return FileResponse(_file(artifact_id), filename=f"{artifact_id}.pptx",
+                        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+@router.get("/{artifact_id}/preview")
+async def preview_presentation(artifact_id: UUID) -> Response:
+    """把同一份成品转换为 PDF 供浏览器逐页查看。"""
+    content = await asyncio.to_thread(_file(artifact_id).read_bytes)
+    settings = Settings()
+    async with httpx.AsyncClient() as client:
+        try:
+            converter = GotenbergPdfConverter(client=client, base_url=settings.gotenberg_base_url,
+                                              timeout_seconds=settings.gotenberg_timeout_seconds)
+            pdf = await converter.convert(pptx_bytes=content, file_name="presentation.pptx")
+        except ValueError:
+            raise HTTPException(503, detail={"message": "请配置 GOTENBERG_BASE_URL 后重试预览。成品仍可下载。"}) from None
+        except PresentationConversionError as error:
+            raise HTTPException(502, detail={"message": str(error)}) from None
+    return Response(pdf, media_type="application/pdf")

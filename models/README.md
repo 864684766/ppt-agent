@@ -260,3 +260,13 @@ SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文�
 明确要求每周计划时由已有汇总 Agent 编排周一至周日的示例行动，校验日期和引用后返回标准 outline.slides。图状态 prior_outline（可空字典）在当前进程复制前版大纲；明确追加时保留前页。编排失败标记 weekly_plan_failed，不能将普通资料草稿称为计划。
 
 每周计划失败时 SSE result 返回 interrupted、weekly_plan_failed 和可用大纲。前端保留当前大纲视图并显示原因。欢迎语只在新会话尚无消息时显示。
+
+PresentationBuildRequest 和 PresentationBuildResponse 在 models/presentations/presentation_build_request.py 定义，分别由大纲编辑前端提交、构建路由创建并公开返回。
+
+构建契约：template_key 必填，使用模板库实际 object_key。前端提交当前编辑的 outline，标题、页标题、要点和引用编号须包含非空白字符，内容页至少一条要点，整份至少一张内容页。封面和结尾允许无要点。缺字段或字段无效返回 HTTP 422，detail[].loc 定位字段。聊天 task_id 用于对话续轮，每次成功构建单独分配 artifact_id，以该编号预览和下载具体版本。当前未登记聊天任务到产物的关联。
+
+制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
+
+制作选页按大纲逐页映射。封面固定模板第1页，结尾固定最后一页；LayoutChoice.references 为各正文页对应的模板实际页码列表，visual_pages 为可选的视觉核对候选。模型越界、格式错误或连接失败时按模板结构自动回退。
+
+构建时自动补齐缺少的封面和尾页。密集正文每页最多四条短句，原始要点写入该页演讲者备注。放映文案使用独立水平文本框，并与中央模板装饰隔开。ProjectionCopy.pages 是供制作 Agent 使用的逐页短句列表。

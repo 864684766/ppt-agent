@@ -28,6 +28,10 @@ node --test tests/client.test.mjs tests/mergeOutline.test.mjs
 
 每轮成功结果的 task_id 用于下一轮补充资料；检查点只存在服务进程内，重启后失效。后端目前没有公开原问题的选项恢复 HTTP 接口；用户可以通过输入框发起新一轮补充，不能将其视为对原问题的正式选项回答。停止按钮会中止连接，底层线程中的文件解析可能继续。新建会话清除页面中的当前对话和选择并取消正在等待的请求；刷新后状态不保留。
 
-`src/api/` 包含接口类型、模板分页和 SSE 解码；`src/components/` 分别负责聊天、大纲和模板展示。左侧面板支持折叠及减少动态效果设置。尚未接入 PPTX 生成或下载。
+`src/api/` 包含接口类型、模板分页和 SSE 解码；`src/components/` 分别负责聊天、大纲和模板展示。左侧面板支持折叠及减少动态效果设置。预览面板可下载已生成的 PPTX。
 
-大纲面板提供“构建 PPT”入口；当前没有对应的 HTTP 构建接口，按钮禁用并标明尚未接入。前端编辑的大纲尚未提交后端。
+大纲面板的“构建 PPT”提交当前编辑后的完整大纲和所选模板。构建后打开预览，通过浏览器 PDF 查看器阅读实际页面。修改大纲或更换模板后可重新构建。
+
+构建契约：template_key 必填，使用模板库实际 object_key。前端提交当前编辑的 outline，标题、页标题、要点和引用编号须包含非空白字符，内容页至少一条要点，整份至少一张内容页。封面和结尾允许无要点。缺字段或字段无效返回 HTTP 422，detail[].loc 定位字段。聊天 task_id 用于对话续轮，每次成功构建单独分配 artifact_id，以该编号预览和下载具体版本。当前未登记聊天任务到产物的关联。
+
+制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。

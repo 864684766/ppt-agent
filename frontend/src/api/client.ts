@@ -1,4 +1,4 @@
-import type { StreamEvent, Template } from './contracts'
+import type { Outline, StreamEvent, Template } from './contracts'
 
 /** 使用 Vite 代理访问同源 API，生产部署需将同一路径代理到后端。 */
 const base = '/ppt-agent/v1'
@@ -69,4 +69,21 @@ export async function streamChat(input: { message: string; file: File | null; te
     if (buffer.trim()) frame(buffer)
     if (!terminal) throw new Error('连接已结束，但未收到最终结果，请重试。')
   } finally { reader.releaseLock() }
+}
+export async function fetchPreview(id: string, signal: AbortSignal) {
+  const response = await fetch(base + '/presentations/' + id + '/preview', {signal})
+  if (!response.ok) throw await failure(response)
+  return response.blob()
+}
+export type ProductionTask = {
+  task_id: string; status: 'running' | 'awaiting_user' | 'completed' | 'failed' | 'cancelled'
+  message: string; artifact_id: string | null; parent_id: string | null; slide_count: number | null
+}
+
+export async function productionRequest(path: string, method: string, body?: unknown): Promise<ProductionTask> {
+  const response = await fetch(base + '/presentations/' + path, {
+    method, headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!response.ok) throw await failure(response)
+  return response.json()
 }

@@ -106,3 +106,7 @@ HTTP返回401、403或正文为空时，FallbackWebpageReader可调用BrowserWeb
 ## 网页搜索供应商（2026-11-27）
 
 Tavily与SearXNG分别位于web/tavily和web/searxng，均实现WebSearchClient；宿主按配置选择一个，不自动切换。Tavily使用现有httpx访问官方search接口，basic搜索，不请求answer或raw_content；密钥仅由外层注入并置于请求头。返回的content仅作为候选摘要，正文仍由网页读取器获取。
+
+presentations/outline_compiler.py 将确认的大纲写为可编辑 PPTX，模板母版及版式来自选中对象或内置模板。
+
+制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。

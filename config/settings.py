@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     # 空字符串表示未配置。真实转换测试读取后注入适配器，启动服务不自动转换。
     gotenberg_base_url: str = Field(
         default="",
-        description="Gotenberg HTTP(S)服务根地址，不含/forms/libreoffice/convert；默认空，供PPTX转换测试和DOC解析使用。",
+        description="Gotenberg HTTP(S)服务根地址，不含/forms/libreoffice/convert；默认空，供演示文稿预览、PPTX转换测试和DOC解析使用。",
     )
     # Gotenberg客户端HTTP各阶段等待上限（秒）；与服务端API超时分别设置。
     gotenberg_timeout_seconds: float = Field(

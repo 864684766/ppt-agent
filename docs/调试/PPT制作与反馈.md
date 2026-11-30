@@ -1,0 +1,50 @@
+# PPT 制作、预览和反馈
+
+本机服务的公共前缀为 `http://127.0.0.1:8000/ppt-agent/v1/presentations`。前端先选择模板，编辑大纲，再点击「构建 PPT」。制作任务显示实际阶段，有疑问时在任务提示区回答。预览页可下载当前版本，提交对象修改，或填写标题和正文追加一页。版本下拉框可切换同一工作区已生成的版本。
+
+## Postman 联调
+
+所有提交使用 raw / JSON。模板键从同服务 `GET /ppt-agent/v1/templates` 返回的 items 取得。将以下请求中的公司模板对象键替换为所选项的实际 object_key。
+
+```json
+{"template_key":"公司模板.pptx","outline":{"title":"学习安排","slides":[{"role":"content","title":"日程","bullets":[{"content":"上午阅读，下午练习。","point_ids":["p1"]}]}]}}
+```
+
+| 相对地址 | 方法 | 说明 |
+|---|---|---|
+| /tasks | POST | 用上述 JSON 提交已确认大纲。HTTP 202 返回 task_id。 |
+| /tasks/{task_id} | GET | 返回 running、awaiting_user、completed、cancelled 或 failed。message 给出阶段或说明，成功返回 artifact_id 与实际 slide_count。 |
+| /tasks/{task_id}/answer | POST | 正在询问时提交 {"instruction":"正文使用第4个参考页"}，继续同一任务。无待答问题为 409。 |
+| /tasks/{task_id} | DELETE | 取消未完成任务，已完成任务保留结果。 |
+| /{artifact_id}/preview | GET | 返回该版本的 PDF，在浏览器逐页阅读。未配置转换服务为 503，转换失败为 502。 |
+| /{artifact_id}/download | GET | 下载相同编号的 PPTX。不存在的编号为 404。 |
+| /{artifact_id}/feedback | POST | 如 {"instruction":"第2页正文改为18磅、颜色#123456"}。202 返回新任务，parent_id 指向本次选中的原版。 |
+| /{artifact_id}/pages | POST | 如 {"title":"复盘","body":"回顾练习并记录问题。"}。202 返回新任务。标题必填，正文最多 1000 字，可留空。 |
+
+缺少模板、内容页要点、空白标题或无效来源编号在提交时返回 422。模板不可读、模型失败等运行期错误见任务状态。同步兼容入口 POST 公共前缀使用相同制作流程，成功返回 201，遇到询问返回 409 及任务编号。聊天 task_id、制作 task_id、成品 artifact_id 用途各自独立。
+
+## 文件与调用边界
+
+单进程保存任务进度和待回答问题，浏览器工作区保存本轮版本列表。每次任务独占临时目录，通过结构检查后发布到 data/generated_presentations。后续修改始终从指定编号起步。取消后停止发布，正在执行的下载、转换或工作线程可能等待各自返回后才释放文件。模型、对象存储和转换的等待时间分别取 LLM_TIMEOUT_SECONDS、S3_TIMEOUT_SECONDS、GOTENBERG_TIMEOUT_SECONDS。任务等待用户回答期间可以取消。服务重启会清除任务状态。
+
+制作 Agent 获取 inspect_template 的结构事实。多页模板固定首尾参考页，LangChain 结合各张正文大纲与模板结构逐页匹配，必要时核对候选页面图像。单一参考页可直接使用。零页模板用 create_template_page 创建参考页，目标为 8–12 页且缺少参考页时使用 complete_template，其余按确认的大纲长度构建。build_presentation 复制实际形状及图片，check_presentation 按本次大纲页数检查文件。样式反馈读取当前成品的页码和 shape_id，支持文字、文字颜色、字体、字号、顶层对象位置及尺寸、纯色页背景。追加复用 create_template_page，以当前成品已有版式在末尾追加文字页。
+
+断点可放在 presentation_routes.submit_build、ProductionJobs._run、PresentationAgent.build、PresentationAgent.feedback、PresentationAgent.append。日志中制作 task_id 可与请求和操作编号一起定位。
+
+## 2026-11-30 开发侧验证
+
+- 真实模板库、供应商模型及 Gotenberg。以公司模板生成两页学习安排，修改第 2 页正文为 18 磅深蓝色，追加复盘页得到 3 页。三次下载并解析文件，核对模板图片、文字、颜色与 PDF 页数。渲染抽查可见蓝色页眉及右上角公司徽标。
+- Edge。仅回放聊天大纲输入，构建、转换、下载入口及追加操作使用真实服务。检查未选模板和空白页标题时的前端提示、编辑页标题、三视图切换及两个版本列表。
+- WPS。通过 COM 只读打开最终 3 页 PPTX。当前机器 PowerPoint.Application 同样指向 WPS，微软 PowerPoint 的独立验证待有该程序的环境完成。
+- 离线工作流覆盖取消、澄清、独立发布、零页模板创建、补全到 8 页。工具测试覆盖 schema 与真实文件结果。运行 `uv run --locked pytest -q tests/test_production_workflow.py tests/test_complete_template.py tests/test_inspect_template.py tests/test_create_template_page.py tests/test_build_presentation.py tests/test_check_presentation.py`。前端运行 `npm.cmd --prefix frontend run build` 与 `node --experimental-strip-types --test frontend/tests/*.test.mjs`。
+- 模型实测覆盖模板参考页选择和对象定位。工具执行顺序由运行时按模板结构及操作类型约束。动画、带复杂关联的媒体参考页、组合内部坐标变换以及所有模板的文字溢出，仍按实际文件逐案核对。
+
+## 用可替换的大纲直接调试制作
+
+编辑 tests/fixtures/presentation_build.json。template_key 填 ppt-demo 中的实际模板文件名，outline 可直接替换为聊天结果里的大纲对象。在项目根目录运行 `uv run --locked pytest -s tests/test_saved_outline_build.py`。测试模拟选页模型连接失败，直接运行模板检查、结构选页、PPTX 构建与成品检查，终端打印可打开的本次文件路径。也可将同一 JSON 作为 POST /ppt-agent/v1/presentations/tasks 的请求体，真实接口按对象存储的模板键读取。
+
+制作失败或取消后可点击“重新制作”，沿用上次提交的参数创建新任务。查询连接中断时“重新查询”沿用原任务编号。选页模型连接或等待超时会记录 layout_connection_fallback，并按真实模板内页结构选择参考页。
+
+制作选页按大纲逐页映射。封面固定模板第1页，结尾固定最后一页；LayoutChoice.references 为各正文页对应的模板实际页码列表，visual_pages 为可选的视觉核对候选。模型越界、格式错误或连接失败时按模板结构自动回退。
+
+构建时自动补齐缺少的封面和尾页。密集正文每页最多四条短句，原始要点写入该页演讲者备注。放映文案使用独立水平文本框，并与中央模板装饰隔开。ProjectionCopy.pages 是供制作 Agent 使用的逐页短句列表。

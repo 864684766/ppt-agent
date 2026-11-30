@@ -1,0 +1,16 @@
+{
+  "template_key": "绿色几何创意演示PPT模板.pptx",
+  "outline": {
+    "title": "一周学习安排",
+    "slides": [
+      {"role":"cover","title":"一周学习安排","bullets":[]},
+      {"role":"content","title":"周一至周五的练习","bullets":[
+        {"content":"周一至周三阅读课文，整理生词并练习造句。","point_ids":["practice-1"]},
+        {"content":"周四至周五做听写，记录需要复习的词语。","point_ids":["practice-2"]}
+      ]},
+      {"role":"closing","title":"周末复盘","bullets":[
+        {"content":"周末回顾错题，为下一周选择三个练习重点。","point_ids":["review-1"]}
+      ]}
+    ]
+  }
+}

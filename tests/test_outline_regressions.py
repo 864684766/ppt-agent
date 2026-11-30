@@ -96,7 +96,7 @@ async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response(
         raise TimeoutError
 
     summary_agent.summarize.side_effect = slow_summary
-    summary_agent.weekly_plan.side_effect = slow_summary
+    summary_agent.schedule_plan.side_effect = slow_summary
     web_workflow = Mock(spec=WebResearchWorkflow)
     workflow = MaterialCollectionWorkflow(request_agent=request_agent, web_workflow=web_workflow,
                                           file_agent=file_agent, summary_agent=summary_agent, target_count=2)
@@ -125,7 +125,7 @@ async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response(
 
     web_workflow.run.assert_not_awaited()
     if weekly:
-        summary_agent.weekly_plan.assert_awaited_once()
+        summary_agent.schedule_plan.assert_awaited_once()
     else:
         summary_agent.summarize.assert_awaited_once()
         assert summary_agent.summarize.await_args.kwargs["target_count"] == 1

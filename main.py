@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from api.api_router import api_router
+from api.presentations.production_jobs import ProductionJobs
 from api.transport.request_logging_middleware import RequestLoggingMiddleware
 from api.chat.web_research_runtime import WebResearchRuntime
 from config.logging_config import configure_logging
@@ -26,6 +27,7 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
     当前暂不需要使用；仅导入main不会进入生命周期，也不会创建日志文件。
     """
     settings = Settings()
+    application.state.production_jobs = ProductionJobs(PROJECT_ROOT / "data/generated_presentations")
     application.state.web_research_runtime = WebResearchRuntime(settings)
     configure_logging(
         directory=PROJECT_ROOT / "log", level=settings.log_level, output=settings.log_output,
@@ -38,6 +40,7 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await application.state.production_jobs.close()
         await application.state.web_research_runtime.close()
         logging.getLogger(__name__).info("FastAPI服务关闭。")
 

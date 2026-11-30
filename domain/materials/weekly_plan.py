@@ -29,3 +29,32 @@ def weekly_plan_slide(text: str, points: list[MaterialInputPoint]) -> OutlineSli
     if len(days) != 7:
         raise ValueError("未完整生成周一至周日的行动安排。")
     return OutlineSlide(role="content", title="每周计划（示例安排）", bullets=[days["周" + d] for d in "一二三四五六日"])
+
+
+def schedule_slide(text: str, points: list[MaterialInputPoint], kind: str) -> OutlineSlide:
+    """周计划校验七天，日计划及其他规划保留模型根据任务选择的时段和顺序。"""
+    if kind == "week":
+        return weekly_plan_slide(text, points)
+    rows: dict[str, OutlineBullet] = {}
+    for line in filter(str.strip, text.splitlines()):
+        match = re.fullmatch(r"([^|｜]{1,40})[|｜]([^|｜]+)[|｜] *([0-9]+)", line.strip())
+        if not match:
+            raise ValueError("行动计划缺少时段、行动或资料编号。")
+        slot, action, number = (value.strip() for value in match.groups())
+        index = int(number)
+        if not slot or not action or slot in rows or not 1 <= index <= len(points):
+            raise ValueError("时段或引用无效。")
+        rows[slot] = OutlineBullet(content=f"{slot}：{action}", point_ids=[points[index-1].point_id])
+    if not rows:
+        raise ValueError("未生成行动安排。")
+    title = "一天计划（示例安排）" if kind == "day" else "行动计划（示例安排）"
+    return OutlineSlide(role="content", title=title, bullets=list(rows.values()))
+
+
+def explicit_schedule_kind(message: str) -> str:
+    """旧版分析或精简恢复结果缺少意图字段时，仅匹配本轮的明确请求。"""
+    if requests_weekly_plan(message):
+        return "week"
+    if re.search(r"(一天|一日|每日|每天|今天|明天).{0,20}(计划|安排|规划|日程|餐单|食谱)|安排.{0,10}(一天|今天|明天)", message):
+        return "day"
+    return "none"
