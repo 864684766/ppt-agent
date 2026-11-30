@@ -8,7 +8,7 @@ from models.outlines.presentation_outline import PresentationOutline
 class MaterialReference(BaseModel):
     """一个网页或文件正文位置；文件块编号必须与所属文件一起使用。"""
 
-    kind: Literal["web", "file"] = Field(description="来源类型：web网页或file文件。")
+    kind: Literal["web", "file", "skill"] = Field(description="来源类型：web网页、file文件或skill技能指导形成的要点。")
     source_id: str = Field(min_length=1, description="调用方本次分配的来源标识；网页可用candidate_id，不代表资料库登记。")
     block_ids: list[str] = Field(default_factory=list, description="文件原文块编号；网页为空。")
 
@@ -77,3 +77,8 @@ class MaterialOutlineDraft(MaterialSummaryContent):
     points: list[MaterialMergedPoint] = Field(default_factory=list, description="仅在无法生成大纲时返回可用的精简要点。")
     title: str = Field(default="", description="大纲标题，未生成时为空。")
     sections: list[MaterialOutlineSection] = Field(default_factory=list, max_length=50, description="按展示顺序组织的内容页，未生成时为空。")
+
+
+class SkillOutlineNotes(BaseModel):
+    """按领域技能准备的简明中文内容，由汇总 Agent 生成并用于编排幻灯片。"""
+    notes: list[str] = Field(min_length=1, max_length=8, description="1 至 8 条与用户主题直接相关的中文展示要点。")

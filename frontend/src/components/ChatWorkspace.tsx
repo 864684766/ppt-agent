@@ -58,14 +58,14 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     const message = messageText.trim()
     if (!message || busy) return
     if (answering) {
-      await production.command('answer', message)
+      if (await production.command('answer', message)) setPreviewText('')
       return
     }
     if (building) return
     if (inPreview && artifact) {
+      setPreviewText('')
       await production.start(artifact.id + '/feedback', {instruction: message}, id => {
         publish(id, artifact)
-        setPreviewText(current => current.trim() === message ? '' : current)
       })
       return
     }

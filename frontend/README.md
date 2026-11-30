@@ -35,3 +35,5 @@ node --test tests/client.test.mjs tests/mergeOutline.test.mjs
 构建契约：template_key 必填，使用模板库实际 object_key。前端提交当前编辑的 outline，标题、页标题、要点和引用编号须包含非空白字符，内容页至少一条要点，整份至少一张内容页。封面和结尾允许无要点。缺字段或字段无效返回 HTTP 422，detail[].loc 定位字段。聊天 task_id 用于对话续轮，每次成功构建单独分配 artifact_id，以该编号预览和下载具体版本。当前未登记聊天任务到产物的关联。
 
 制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
+
+预览与对话、大纲共用底部消息框。在预览提交文字后，成功时切换当前成品，失败或等待澄清时保留预览。下载按钮指向当前成品。

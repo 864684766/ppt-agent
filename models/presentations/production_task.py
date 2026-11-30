@@ -1,7 +1,7 @@
 """制作、用户反馈及产物版本的公开契约。"""
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ProductionTask(BaseModel):
@@ -45,3 +45,19 @@ class AppendPageRequest(BaseModel):
 
 class ProjectionCopy(BaseModel):
     pages: list[list[str]] = Field(description="按所给页面顺序，每页1至4条独立、简短的演示要点，每条最多48个字符。")
+
+
+class RevisionIntent(BaseModel):
+    """当前成品的单次自然语言反馈，可进入澄清后再分析。"""
+    action: Literal["append", "edit", "clarify"] = Field(description="新增一页、修改已有页面或询问用户。")
+    title: str = Field(default="", max_length=200, description="新增页标题，append 时必填。")
+    body: str = Field(default="", max_length=1000, description="新增页正文，可为空。")
+    question: str = Field(default="", max_length=500, description="clarify 时向用户提出的具体问题。")
+
+    @model_validator(mode="after")
+    def require_payload(self):
+        if self.action == "append" and not self.title.strip():
+            raise ValueError("新增页缺少标题。")
+        if self.action == "clarify" and not self.question.strip():
+            raise ValueError("澄清缺少问题。")
+        return self

@@ -7,6 +7,7 @@ import pytest
 from openai import APIConnectionError
 from pptx import Presentation
 
+from integrations.presentations.ppt_master_renderer import PptMasterRenderer
 from agents.presentations.presentation_agent import PresentationAgent
 from models.presentations.presentation_build_request import PresentationBuildRequest
 
@@ -21,7 +22,7 @@ async def test_build_from_saved_outline(tmp_path):
     model = Mock()
     model.with_structured_output.return_value.ainvoke = AsyncMock(
         side_effect=APIConnectionError(request=httpx.Request("POST","https://example.invalid")))
-    agent = PresentationAgent(tmp_path, model, print, AsyncMock(side_effect=AssertionError("意外询问")))
+    agent = PresentationAgent(tmp_path, model, print, AsyncMock(side_effect=AssertionError("意外询问")), renderer=PptMasterRenderer(root / "skills"))
     output, count = await agent.build(template, payload.outline)
     deck = Presentation(output)
     assert len(deck.slides) == count == len(payload.outline.slides)

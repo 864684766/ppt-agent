@@ -4,11 +4,18 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class OutlineSkillChoice(BaseModel):
+    """需求分析第一步的内部结果，仅可选择本轮目录中的一个编号。"""
+    skill_id: str | None = Field(description="可按本轮要求指导大纲的技能编号，没有匹配则为 null。")
+    schedule_kind: Literal["week", "day", "phases", "none"] = Field(default="none", description="用户本轮期望的计划周期，普通主题介绍用 none。")
+
+
 class RequestAnalysis(BaseModel):
     """资料来源和顺序建议；不是工具调用或已经执行的工作流。"""
 
     schedule_kind: Literal["week", "day", "phases", "none"] | None = Field(default=None, description="本轮交付的行动计划形式：一周、一天、其他周期或阶段、普通介绍。省略时按明确措辞兼容旧计划。")
-    source_mode: Literal["file", "web", "both", "existing", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料，或尚不能确定。")
+    skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
+    source_mode: Literal["file", "web", "both", "existing", "skill", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料、领域技能，或尚不能确定。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(description="单一来源、两者并行、先文件后网页或尚不能确定。")
     needs_clarification: bool = Field(description="是否缺少开始处理所必需的信息。")
     clarification: str | None = Field(description="需要用户回答的问题；不需要询问时为null。")
@@ -17,7 +24,9 @@ class RequestAnalysis(BaseModel):
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
         """拒绝前后矛盾的计划；不会因此证明模型理解正确。"""
-        valid = {"file": {"single"}, "web": {"single"}, "existing": {"single"}, "both": {"parallel", "file_then_web"},
+        if (self.source_mode == "skill") != (self.skill_id is not None):
+            raise ValueError("技能来源与技能编号不一致。")
+        valid = {"skill": {"single"}, "file": {"single"}, "web": {"single"}, "existing": {"single"}, "both": {"parallel", "file_then_web"},
                  "undetermined": {"undetermined"}}
         if self.execution_order not in valid[self.source_mode]:
             raise ValueError("资料来源与执行顺序不匹配。")

@@ -16,7 +16,7 @@ from diagnostics.operation_logging import log_operation
 from domain.materials.material_model_identifiers import MaterialModelIdentifiers
 from domain.materials.weekly_plan import schedule_slide
 from models.materials.action_schedule import ActionSchedule
-from models.materials.material_summary import MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
+from models.materials.material_summary import SkillOutlineNotes, MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,21 @@ class MaterialSummaryAgent:
         self._timeout_seconds = timeout_seconds
         self._final_call_timeout = min(60, timeout_seconds)
         self._batch_concurrency = batch_concurrency
+
+    @log_operation("agent.skill_outline_notes")
+    async def prepare_skill_notes(self, question: str, instructions: str) -> list[str]:
+        """根据已读取的技能准备本轮大纲内容，技能外部查询与计算结果必须有实际依据。"""
+        model = self._chat.with_structured_output(SkillOutlineNotes, method="json_mode")
+        prompt = ("按所选技能与用户主题准备可直接用于 PPT 的中文内容。输出 JSON 对象，notes 数组含 1 至 8 条短句。"
+                  "针对听众写实质内容，规划请求可组织为示例安排。略过接口操作、安装步骤和技能自我介绍。"
+                  "当前只可使用提供的信息，不声称已执行外部查询或脚本，不虚构个人测量值和数据。")
+        async with asyncio.timeout(self._final_call_timeout):
+            reply = await model.ainvoke([("system", prompt), ("human", json.dumps(
+                {"本轮要求": question, "技能说明": instructions}, ensure_ascii=False))])
+        notes = [s.strip() for s in SkillOutlineNotes.model_validate(reply).notes]
+        if not all(notes):
+            raise MaterialSummaryOutputError("技能返回了空要点。")
+        return notes
 
     @log_operation("agent.schedule_plan")
     async def schedule_plan(self, question: str, points: list[MaterialInputPoint], kind: str) -> OutlineSlide:

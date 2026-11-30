@@ -25,7 +25,8 @@ from models.presentations.production_task import FeedbackPlan, LayoutChoice, Pro
 
 
 class PresentationAgent:
-    def __init__(self, folder, model, progress, ask, vision=None):
+    def __init__(self, folder, model, progress, ask, vision=None, *, request_analysis=None, renderer=None):
+        self.request_analysis, self.renderer = request_analysis, renderer
         self.folder, self.model = folder, model
         self.progress, self.ask, self.vision = progress, ask, vision
 
@@ -146,6 +147,10 @@ class PresentationAgent:
         pages = bookend_pages(outline)
         references = await self._page_references(source, outline.model_copy(update={"slides": pages}), structure)
         highlights = await self._projection_copy(pages)
+        if self.renderer:
+            self.progress("使用 ppt-master 编排模板页面")
+            path = await self.renderer(source, self.folder, pages, references, highlights)
+            return await self.check(path, len(pages))
         plans = page_plans(pages, structure, references, highlights)
         if count < len(plans) and 8 <= len(plans) <= 12:
             self.progress("补全模板参考页")
@@ -162,9 +167,24 @@ class PresentationAgent:
         await asyncio.to_thread(finish_outline,path,outline.title,pages,highlights)
         return await self.check(path,len(plans))
 
-    async def feedback(self, source, instruction):
+    async def revise(self, source, instruction):
+        """基于本次打开的成品解析意图。澄清沿用同一任务和文件。"""
         structure = await self.inspect(source)
-        data = {"要求":instruction, "页面对象":describe(structure["slides"])}
+        pages = describe(structure["slides"])
+        context = [[item["text"] for item in page if item["text"]][:8] for page in pages]
+        history = []
+        while True:
+            self.progress("分析当前演示文稿的修改要求")
+            intent = await self.request_analysis.analyze_revision(instruction, context, history)
+            if intent.action == "append":
+                return await self.append(source, intent.title, intent.body)
+            if intent.action == "edit":
+                return await self.feedback(source, instruction, structure, history)
+            history.append({"问题": intent.question, "回答": await self.ask(intent.question)})
+
+    async def feedback(self, source, instruction, structure=None, history=None):
+        structure = structure or await self.inspect(source)
+        data = {"要求":instruction, "澄清记录":history or [], "页面对象":describe(structure["slides"])}
         while True:
             self.progress("定位反馈对象并编排修改")
             plan = await self.decide(FeedbackPlan,"按要求选择实际页和对象编号，位置尺寸单位英寸，字号为磅。对象或修改不明确、无法执行时填写question。背景只设置color。",data)

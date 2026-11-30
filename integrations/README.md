@@ -110,3 +110,5 @@ Tavily与SearXNG分别位于web/tavily和web/searxng，均实现WebSearchClient�
 presentations/outline_compiler.py 将确认的大纲写为可编辑 PPTX，模板母版及版式来自选中对象或内置模板。
 
 制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
+
+presentations/ppt_master_renderer.py 通过项目技能工具发现和读取 ppt-master，调用其模板导入、逐页 SVG 检查与原生 PPTX 导出脚本。

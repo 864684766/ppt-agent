@@ -3,6 +3,8 @@ import asyncio
 from contextlib import asynccontextmanager
 import httpx
 
+from agents.materials.request_analysis_agent import RequestAnalysisAgent
+from integrations.presentations.ppt_master_renderer import PptMasterRenderer
 from agents.presentations.presentation_agent import PresentationAgent
 from api.templates.template_download import download_template
 from config.settings import PROJECT_ROOT, Settings
@@ -36,7 +38,10 @@ async def production_agent(folder, progress, ask):
                 results.append((image.page_number,observation.page_role,observation.role_evidence))
             return results
 
-        yield PresentationAgent(folder,make_model(settings.get_model("outline")),progress,ask,vision)
+        model = make_model(settings.get_model("outline"))
+        analysis = RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
+        yield PresentationAgent(folder, model, progress, ask, vision, request_analysis=analysis,
+                                renderer=PptMasterRenderer(PROJECT_ROOT / "skills"))
 
 
 def build_operation(body):

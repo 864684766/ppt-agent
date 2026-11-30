@@ -270,3 +270,7 @@ PresentationBuildRequest 和 PresentationBuildResponse 在 models/presentations/
 制作选页按大纲逐页映射。封面固定模板第1页，结尾固定最后一页；LayoutChoice.references 为各正文页对应的模板实际页码列表，visual_pages 为可选的视觉核对候选。模型越界、格式错误或连接失败时按模板结构自动回退。
 
 构建时自动补齐缺少的封面和尾页。密集正文每页最多四条短句，原始要点写入该页演讲者备注。放映文案使用独立水平文本框，并与中央模板装饰隔开。ProjectionCopy.pages 是供制作 Agent 使用的逐页短句列表。
+
+presentations/production_task.py 中的 RevisionIntent 是 RequestAnalysisAgent 创建、PresentationAgent 消费的内部预览反馈意图，仅用于追加、编辑和澄清。
+
+大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。

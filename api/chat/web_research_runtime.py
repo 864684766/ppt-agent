@@ -27,6 +27,10 @@ from integrations.web.fallback_webpage_reader import FallbackWebpageReader
 from integrations.web.searxng.searxng_search_client import SearxngSearchClient
 from integrations.web.tavily.tavily_search_client import TavilySearchClient
 from integrations.web.webpage_http_client import create_webpage_http_client
+from integrations.skills.local_skill_catalog import LocalSkillCatalog
+from integrations.skills.local_skill_reader import LocalSkillReader
+from tools.skills.list_skills_tool import create_list_skills_tool
+from tools.skills.read_skill_tool import create_read_skill_tool
 from tools.web.fetch_webpage_tool import create_fetch_webpage_tool
 from tools.web.search_web_tool import create_search_web_tool
 from workflows.web.web_research_workflow import WebResearchWorkflow
@@ -158,7 +162,9 @@ class WebResearchRuntime:
         # 返回上层资料收集工作流，负责按需求编排网页、文件、汇总及必要的用户询问。
         material = MaterialCollectionWorkflow(
             # 需求分析 Agent 判断资料来源和执行计划；web_workflow 复用上面的网页工作流。
-            request_agent=RequestAnalysisAgent(model=model, prompt=prompt("materials/request_analysis.md")),
+            request_agent=RequestAnalysisAgent(model=model, prompt=prompt("materials/request_analysis.md"),
+                list_skills=create_list_skills_tool(catalog=LocalSkillCatalog(directory=PROJECT_ROOT / "skills"))),
+            read_skill=create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills")),
             # 文件提炼 Agent 先通过 file_reader 解析，再用模型提取相关要点。
             web_workflow=web, file_agent=FileExtractionAgent(model=model, file_reader=file_reader,
                 prompt=prompt("materials/file_extraction.md")), summary_agent=summary,

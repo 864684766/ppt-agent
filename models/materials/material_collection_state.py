@@ -35,6 +35,7 @@ class MaterialCollectionState(TypedDict):
     web: dict[str, Any] | None  # 网页流程结果，包含提炼要点和报告。
     file: dict[str, Any] | None  # 单文件提炼结果；没有附件时为None。
     summary: dict[str, Any] | None  # 通用汇总；无要点或失败时为None。
+    skill_inputs: list[dict[str, Any]]  # 本轮根据技能说明组织的要点及引用，供汇总节点与既有要点合并。
     summary_inputs: list[dict[str, Any]]  # 汇总输入及来源，供还原引用。
     outline: dict[str, Any] | None  # 生成成功的分页大纲；未生成或失败时为None。
     outline_error: str | None  # 最终汇总及大纲生成失败的安全分类；未失败时为None。

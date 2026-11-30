@@ -63,7 +63,7 @@ async def revise(artifact_id: UUID, body: FeedbackRequest, request: Request):
     source = _file(artifact_id)
     async def run(folder, progress, ask):
         async with production_agent(folder,progress,ask) as agent:
-            return await agent.feedback(source,body.instruction)
+            return await agent.revise(source,body.instruction)
     return request.app.state.production_jobs.submit(run,parent=artifact_id)
 
 

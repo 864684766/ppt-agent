@@ -25,6 +25,7 @@ _MESSAGES = {
     "analyze": "正在分析需求。", "file": "正在读取并提炼文件。", "template": "正在读取所选模板。",
     "search": "正在分析问题并搜索网页。", "review": "正在检查搜索候选。",
     "read_webpage": "正在读取网页。", "extract": "正在提炼网页要点。",
+    "skill": "正在按所选领域技能准备大纲内容。",
     "summarize": "正在汇总并检查资料。",
 }
 

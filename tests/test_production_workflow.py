@@ -98,3 +98,29 @@ async def test_content_pages_match_separately(tmp_path, model_pages, expected):
     agent = PresentationAgent(tmp_path, Mock(), print, AsyncMock(side_effect=AssertionError("意外询问")))
     agent.decide = AsyncMock(return_value=LayoutChoice(references=model_pages))
     assert await agent._page_references(None,outline,{"slides":pages,"slide_height_emu":100}) == expected
+
+@pytest.mark.asyncio
+async def test_preview_append_then_edit_current_file(tmp_path):
+    from agents.materials.request_analysis_agent import RequestAnalysisAgent
+    from models.presentations.production_task import FeedbackPlan, ObjectEdit, RevisionIntent
+
+    deck = Presentation()
+    deck.slides.add_slide(deck.slide_layouts[6])
+    source = tmp_path / "original.pptx"
+    deck.save(source)
+    model = Mock()
+    invoke = AsyncMock(side_effect=[
+        RevisionIntent(action="clarify", question="想新增独立页面吗？"),
+        RevisionIntent(action="append", title="每周复盘", body="记录完成情况"),
+        RevisionIntent(action="edit"),
+    ])
+    model.with_structured_output.return_value.ainvoke = invoke
+    analysis = RequestAnalysisAgent(model=model, prompt="")
+    agent = PresentationAgent(tmp_path, model, lambda _: None, AsyncMock(return_value="是，增加一页"), request_analysis=analysis)
+    added, count = await agent.revise(source, "补充每周复盘")
+    assert count == 2 and "增加一页" in str(invoke.await_args)
+    title = next(s for s in Presentation(added).slides[1].shapes if s.has_text_frame and s.text == "每周复盘")
+    agent.decide = AsyncMock(return_value=FeedbackPlan(edits=[ObjectEdit(page=2, shape_id=title.shape_id, text="执行回顾")]))
+    edited, count = await agent.revise(added, "把最后一页标题改成执行回顾")
+    assert count == 2
+    assert any(s.has_text_frame and s.text == "执行回顾" for s in Presentation(edited).slides[1].shapes)

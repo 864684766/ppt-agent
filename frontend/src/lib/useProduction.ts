@@ -65,7 +65,8 @@ export function useProduction() {
         const cancelled = await productionRequest(path, 'DELETE')
         if (error) await watch(cancelled)
       }
-    } catch (e) { report(e) }
+      return true
+    } catch (e) { report(e); return false }
   }
   function restart() {
     const previous = lastRequest.current

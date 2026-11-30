@@ -6,6 +6,7 @@ import logging
 from collections.abc import Set
 from typing import cast
 
+from langchain_core.tools import BaseTool
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
@@ -45,9 +46,10 @@ class MaterialCollectionWorkflow:
     """同一实例管理内存检查点；调用方管理模型、网络连接和实例生命周期。"""
 
     def __init__(self, *, request_agent: RequestAnalysisAgent, web_workflow: WebResearchWorkflow, file_agent: FileExtractionAgent,
-                 summary_agent: MaterialSummaryAgent, target_count: int = 5) -> None:
+                 summary_agent: MaterialSummaryAgent, target_count: int = 5, read_skill: BaseTool | None = None) -> None:
         if not 1 <= target_count <= 20:
             raise ValueError("目标来源数须为1至20。")
+        self._read_skill = read_skill
         self._web = web_workflow
         self._request = request_agent
         self._file = file_agent
@@ -55,6 +57,8 @@ class MaterialCollectionWorkflow:
         self._target_count = target_count
         graph = StateGraph(MaterialCollectionState)
         graph.add_node("analyze", self._analyze)
+        graph.add_node("skill", self._collect_skill)
+        graph.add_conditional_edges("skill", lambda state: END if state["status"] == "interrupted" else "summarize")
         graph.add_node("parallel", self._collect_parallel)
         graph.add_node("web", self._collect_web)
         graph.add_node("file", self._extract_file)
@@ -99,7 +103,7 @@ class MaterialCollectionWorkflow:
             "file_source_id": source_id,
             "file_name": file_name, "file_content": file_content,
             "target_count": self._target_count, "web": None, "file": None, "summary": None,
-            "summary_inputs": [], "outline": None, "outline_error": None,
+            "skill_inputs": [], "summary_inputs": [], "outline": None, "outline_error": None,
             "status": "running", "message": "", "report": None, "waiting_question": None}
         try:
             # 复制图的返回状态，避免清理内部字段时修改图返回的原对象。
@@ -171,6 +175,8 @@ class MaterialCollectionWorkflow:
         if not analysis or not analysis.get("plan"):
             raise ValueError("需求分析未生成可执行计划。")
         plan = analysis["plan"]
+        if plan["source_mode"] == "skill":
+            return "skill"
         if plan["source_mode"] == "existing":
             return "summarize"
         if plan["source_mode"] == "web":
@@ -191,6 +197,25 @@ class MaterialCollectionWorkflow:
         if analysis["plan"]["execution_order"] == "file_then_web":
             return "web"
         return "summarize"
+
+    async def _collect_skill(self, state: MaterialCollectionState) -> dict:
+        """按已校验的目录编号读取技能，生成带来源的本轮要点。读取或模型失败时保留上轮资料。"""
+        notify_progress("skill")
+        plan = (state["analysis"] or {})["plan"]
+        skill_id = plan["skill_id"]
+        try:
+            if self._read_skill is None:
+                raise ValueError("缺少技能读取工具。")
+            skill = await self._read_skill.ainvoke({"skill_id": skill_id})
+            notes = await self._summary.prepare_skill_notes(self._turn_question(state), skill["content"])
+            inputs = [{"point_id": f"skill:{skill_id}:{i}", "content": note,
+                       "references": [{"kind": "skill", "source_id": skill_id, "block_ids": []}]}
+                      for i, note in enumerate(notes, 1)]
+            return {"skill_inputs": inputs}
+        except Exception as error:
+            logger.error("event=outline_skill_failed skill=%s location=%s", skill_id, safe_error_location(error))
+            return {"status": "interrupted", "message": "领域技能准备大纲资料失败，请重试。",
+                    "outline": state["prior_outline"], "summary_inputs": state["prior_inputs"]}
 
     async def _collect_parallel(self, state: MaterialCollectionState, config: RunnableConfig) -> dict:
         """并发收集两个独立来源，等待两者结束后汇总。"""
@@ -321,6 +346,7 @@ class MaterialCollectionWorkflow:
         points = [MaterialInputPoint.model_validate(item) for item in state["prior_inputs"]]
         web = state["web"]
         additions = web_summary_points(extractions=web["page_extractions"]) if web else []
+        additions.extend(MaterialInputPoint.model_validate(item) for item in state.get("skill_inputs", []))
         if file and state["file_source_id"]:
             additions.extend(file_summary_points(extraction=file, source_id=state["file_source_id"], allow_partial=True))
         if not points:
@@ -330,7 +356,7 @@ class MaterialCollectionWorkflow:
         for point in additions:
             reference = point.references[0]
             key = (reference.kind, reference.source_id, point.content)
-            if point.references[0].kind == "web" and key in seen:
+            if point.references[0].kind in {"web", "skill"} and key in seen:
                 continue
             if point.point_id in used_ids:
                 point.point_id += f":{len(points) + 1}"
@@ -344,7 +370,7 @@ class MaterialCollectionWorkflow:
         """只使用指定文件或网页时，以请求提供的资料数为目标。"""
         analysis = state["analysis"] or {}
         plan = analysis.get("plan") or {}
-        if plan.get("source_mode") == "file":
+        if plan.get("source_mode") in {"file", "skill"}:
             return 1
         if state["web"] and state["web"].get("provided_urls_only"):
             supplied = provided_web_candidates(state["question"])

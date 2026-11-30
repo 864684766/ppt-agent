@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { CircleAlert, CirclePause, Layers3, MessageCircle, RotateCcw } from 'lucide-react'
 import type { ProductionTask } from '../api/client'
 
-export function ProductionStatus({ task, busy, error, command, restart }: {
+export function ProductionStatus({ task, busy, error, command, restart, sharedComposer }: {
+  sharedComposer?: boolean
   task: ProductionTask | null; busy: boolean; error: string; restart: () => void
-  command: (action: 'answer' | 'cancel' | 'retry', answer?: string) => Promise<void>
+  command: (action: 'answer' | 'cancel' | 'retry', answer?: string) => Promise<boolean | undefined>
 }) {
   const [answer, setAnswer] = useState('')
   const failed = Boolean(error) || task?.status === 'failed'
@@ -23,7 +24,7 @@ export function ProductionStatus({ task, busy, error, command, restart }: {
       {!busy && (failed || stopped) && <button type="button" onClick={restart}><RotateCcw size={14} />重新制作</button>}
       {busy && <button type="button" onClick={() => void command('cancel')}>取消制作</button>}
     </div>
-    {waiting && <form onSubmit={e => {e.preventDefault(); void command('answer', answer); setAnswer('')}}>
+    {waiting && !sharedComposer && <form onSubmit={e => {e.preventDefault(); void command('answer', answer); setAnswer('')}}>
       <input aria-label="补充制作要求" placeholder="输入补充说明" value={answer} onChange={e => setAnswer(e.target.value)} />
       <button disabled={!answer.trim()}>提交说明</button>
     </form>}

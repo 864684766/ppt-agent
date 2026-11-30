@@ -48,3 +48,7 @@
 制作选页按大纲逐页映射。封面固定模板第1页，结尾固定最后一页；LayoutChoice.references 为各正文页对应的模板实际页码列表，visual_pages 为可选的视觉核对候选。模型越界、格式错误或连接失败时按模板结构自动回退。
 
 构建时自动补齐缺少的封面和尾页。密集正文每页最多四条短句，原始要点写入该页演讲者备注。放映文案使用独立水平文本框，并与中央模板装饰隔开。ProjectionCopy.pages 是供制作 Agent 使用的逐页短句列表。
+
+预览页统一提交 POST /ppt-agent/v1/presentations/{artifact_id}/feedback，JSON 请求体可用 {"instruction":"增加一页周末复盘"}。任务成功后使用返回的 artifact_id 提交下一句，例如“把最后一页的标题改为每周回顾”。返回 awaiting_user 时向同一任务的 /answer 提交回答。生产入口通过技能工具发现、读取 ppt-master，导入所选模板、填充页面、检查并导出。
+
+POST /ppt-agent/v1/chat/stream 沿用现有表单。例如发送 message=做一份健身PPT，检查 result.analysis.plan 的 source_mode=skill、skill_id=fitness-nutrition，以及 outline 和 summary_inputs 中的技能引用。只根据上传文件整理时走文件流程。技能分支使用本地说明指导内容创作。
