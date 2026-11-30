@@ -6,6 +6,8 @@ from unittest.mock import Mock
 import httpx2
 import pytest
 from langchain_core.language_models import BaseChatModel
+from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool
 from langchain_openai.chat_models.base import OpenAIAPIError
 from openai import InternalServerError
@@ -30,6 +32,25 @@ def server_error() -> OpenAIAPIError:
     error = OpenAIAPIError(message="server error", response=response, body=None)
     error.__cause__ = cause
     return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,valid", [("健身需要循序渐进。\n未经证实的建议。", True), ("未经证实的建议。", False)])
+async def test_format_recovery_requires_verbatim_source(reply: str, valid: bool) -> None:
+    model = Mock(spec=BaseChatModel)
+    runnable = Mock(spec=BaseChatModel)
+    runnable.ainvoke.side_effect = OutputParserException("invalid JSON")
+    model.with_structured_output.return_value = runnable
+    model.ainvoke.return_value = AIMessage(content=reply)
+    agent = WebpageExtractionAgent(model=model, prompt="提炼", retry_prompt="精简\n## 原文摘录恢复\n选择原句")
+    attempt = agent.extract_page(question="健身", page={"text": "健身需要循序渐进。", "candidate_id": "page", "links": []})
+    if valid:
+        result = await attempt
+        assert result.points == [WebSummaryPoint(content="健身需要循序渐进。", candidate_ids=["page"])]
+    else:
+        with pytest.raises(OutputParserException):
+            await attempt
+    model.ainvoke.assert_awaited_once()
 
 
 @pytest.mark.asyncio

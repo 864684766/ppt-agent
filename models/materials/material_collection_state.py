@@ -20,6 +20,7 @@ class MaterialCollectionState(TypedDict):
 
     question: str  # 用户需求。
     prior_topic: str  # 初始需求，用来解释本轮追加要求；首轮为空。
+    prior_outline: dict[str, Any] | None  # 最近一版已有大纲；明确追加计划时复用原页。
     prior_inputs: list[dict[str, Any]]  # 上一轮累计的提炼要点和引用；不包含文件字节或网页原文。
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
     file_sources: dict[str, str]  # 累计文件来源编号与文件名，用于区分多个附件的块编号。

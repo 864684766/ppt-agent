@@ -253,3 +253,10 @@ ResearchState.summary_deferred 表示网页要点统一汇总留给上层；状�
 搜索候选WebSearchCandidate与WebSearchItem的engines仅表示供应商提供的来源引擎；Tavily不提供时为空。WEB_SEARCH_PROVIDER和TAVILY_API_KEY由Settings读取，密钥不进入数据模型或工具输出。
 
 ChatRequest.previous_task_id 接受上一轮任务编号，ChatReadResponse 回显父轮并返回新的 task_id。ChatReadResponse.file_sources 将累计文件来源编号关联到文件名。MaterialCollectionState 通过 prior_topic、prior_inputs、prior_pages、file_sources 和 file_source_id 保留编排所需的上下文及来源。
+SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号、备用候选及明确缺口继续独立校验。
+
+续轮需求分析可选择 existing/single，使用已继承要点直接生成新版大纲。需求分析仅查看前八条要点各最多三百字符和总条数；汇总仍使用完整要点。JSON 解析失败时再请求一次简短来源选择，仍需验证文件及联网约束。
+
+明确要求每周计划时由已有汇总 Agent 编排周一至周日的示例行动，校验日期和引用后返回标准 outline.slides。图状态 prior_outline（可空字典）在当前进程复制前版大纲；明确追加时保留前页。编排失败标记 weekly_plan_failed，不能将普通资料草稿称为计划。
+
+每周计划失败时 SSE result 返回 interrupted、weekly_plan_failed 和可用大纲。前端保留当前大纲视图并显示原因。欢迎语只在新会话尚无消息时显示。

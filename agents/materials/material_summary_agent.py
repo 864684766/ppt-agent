@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from diagnostics.operation_logging import log_operation
 from domain.materials.material_model_identifiers import MaterialModelIdentifiers
+from domain.materials.weekly_plan import weekly_plan_slide
 from models.materials.material_summary import MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 
@@ -34,14 +35,37 @@ class MaterialSummaryAgent:
             raise ValueError("输出预算和超时须大于零，并发数须为1至3，重试提示词不能为空。")
         self._model = model.with_structured_output(MaterialSummary, method="json_mode")
         self._outline_model = model.with_structured_output(MaterialOutlineDraft, method="json_mode")
+        self._chat = model
         # 模型只安排主题和编号，正文由程序从已提炼要点填入。
         self._prompt, _, self._final_prompt = prompt.partition("\n## 最终资料汇总与大纲\n")
+        self._final_prompt, _, self._weekly_prompt = self._final_prompt.partition("\n## 每周行动计划\n")
         self._final_retry_prompt = retry_prompt
         # 以紧凑 JSON 的字符数估算输入规模，避免少量短内容被拆成很多批。
         self._batch_char_budget = min(12_000, output_tokens)
         self._timeout_seconds = timeout_seconds
         self._final_call_timeout = min(60, timeout_seconds)
         self._batch_concurrency = batch_concurrency
+
+    @log_operation("agent.weekly_plan")
+    async def weekly_plan(self, question: str, points: list[MaterialInputPoint]) -> OutlineSlide:
+        """用一次模型调用编排示例日程。输入受字符预算约束，优先保留较新的资料。"""
+        selected: list[MaterialInputPoint] = []
+        size = 0
+        for point in reversed(points):
+            if len(point.content) + size + 20 > self._batch_char_budget:
+                continue
+            selected.append(point)
+            size += len(point.content) + 20
+        if not selected or not self._weekly_prompt.strip():
+            raise MaterialSummaryOutputError("缺少计划编排资料或提示词。")
+        payload = {"要求": question, "资料": [p.content for p in selected]}
+        async with asyncio.timeout(self._final_call_timeout):
+            reply = await self._chat.ainvoke([("system", self._weekly_prompt),
+                ("human", json.dumps(payload, ensure_ascii=False))])
+        try:
+            return weekly_plan_slide(reply.text, selected)
+        except ValueError as error:
+            raise MaterialSummaryOutputError("未生成完整且可追溯的七天计划。") from error
 
     @log_operation("agent.material_summary")
     async def summarize(self, *, question: str, points: list[MaterialInputPoint],

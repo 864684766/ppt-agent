@@ -3,6 +3,7 @@
 import json
 import logging
 import asyncio
+import re
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
@@ -41,7 +42,8 @@ class ResearchReviewAgent:
         并创建实例。模型输出将按SearchReview校验，不保证判断一定正确。
         """
         self._reviewer = model.with_structured_output(SearchReview, method="json_mode")
-        self._prompt = prompt
+        self._model = model
+        self._prompt, _, self._selection_prompt = prompt.partition("## 候选编号恢复")
 
     @log_operation("agent.research_review")
     async def review(self, *, question: str, candidates: list[WebSearchItem]) -> SearchReview:
@@ -62,6 +64,8 @@ class ResearchReviewAgent:
         except OutputParserException:
             # 只重试输出格式，不记录模型原文；两次失败仍抛错，不能伪装为零结果。
             logger.warning("event=research_review_format_retry")
+            if self._selection_prompt.strip():
+                return await self._recover_selection(question, candidates)
             result = await self._invoke_with_connection_retry(
                 prompt + '\n上次格式不正确。必须输出JSON对象：relevant_ids数组、alternatives对象数组（每项含candidate_id和unmet_requirement）、unmet_requirements数组和feedback字符串。',
                 format_attempt=2,
@@ -79,6 +83,23 @@ class ResearchReviewAgent:
                 seen.add(item.candidate_id)
         return SearchReview(relevant_ids=relevant_ids, alternatives=alternatives,
                             unmet_requirements=result.unmet_requirements, feedback=result.feedback)
+
+    async def _recover_selection(self, question: str, candidates: list[WebSearchItem]) -> SearchReview:
+        """格式恢复只选本批待阅读网页，短序号映射回真实编号。"""
+        rows = [{"序号": index, "标题": item["title"], "摘要": item["snippet"], "网址": item["url"]}
+                for index, item in enumerate(candidates, 1)]
+        reply = await self._model.ainvoke([("system", self._selection_prompt),
+            ("human", json.dumps({"用户要求": question, "候选": rows}, ensure_ascii=False))])
+        selection = re.findall(r"^选择[：:]\s*([0-9]+(?:\s*[,，]\s*[0-9]+)*)[ \t]*$", reply.text.strip(), re.MULTILINE)
+        if len(selection) != 1:
+            raise OutputParserException("候选检查恢复结果无法解析。")
+        indices = list(dict.fromkeys(int(item) for item in re.split("[,，]", selection[0])))
+        if indices == [0]:
+            indices = []
+        if any(i < 1 or i > len(rows) for i in indices):
+            raise OutputParserException("候选检查恢复编号越界。")
+        return SearchReview(relevant_ids=[candidates[i - 1]["candidate_id"] for i in indices],
+                            alternatives=[], unmet_requirements=[], feedback="")
 
     async def _invoke_with_connection_retry(self, prompt: str, *, format_attempt: int) -> SearchReview:
         """调用检查模型；连接中断时最多重试两次，最终失败保留原异常。

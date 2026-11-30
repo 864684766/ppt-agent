@@ -4,12 +4,25 @@ import logging
 
 import httpx
 import pytest
+from pydantic import ValidationError
+from models.web.research_contract import SearchReview
 from langchain_openai.chat_models.base import OpenAITimeoutError
 from pydantic import SecretStr
 
 from agents.web.research_review_agent import ResearchReviewAgent
 from integrations.llm.langchain_model_factory import create_langchain_model
 from integrations.llm.model_http_logging import log_model_headers, log_model_request
+
+
+@pytest.mark.parametrize(("feedback", "expected"), [
+    (["补充指南", "比较运动强度"], "补充指南；比较运动强度"), (None, ""), ({"other": 2}, ""),
+])
+def test_optional_feedback_keeps_valid_selection(feedback, expected) -> None:
+    fields = dict(relevant_ids=["web_1"], alternatives=[], unmet_requirements=[], feedback=feedback)
+    review = SearchReview.model_validate(fields)
+    assert review.feedback == expected and review.relevant_ids == ["web_1"]
+    with pytest.raises(ValidationError):
+        SearchReview.model_validate({**fields, "relevant_ids": "web_1"})
 
 
 @pytest.mark.asyncio

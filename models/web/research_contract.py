@@ -8,7 +8,7 @@ TypedDict描述字典应有哪些字段，
 
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from models.web.search_web_contract import WebSearchItem
 from models.web.web_research_summary import WebPageExtractionRecord, WebResearchPage, WebResearchReadFailure
 from models.web.research_report import ResearchReport
@@ -38,7 +38,17 @@ class SearchReview(BaseModel):
     # 记录当前批次尚未满足的要求；不是对整个互联网的结论。
     unmet_requirements: list[str] = Field(description="本轮候选未满足的用户明确要求；没有时为空数组。")
     # 必填；用于下轮改词，工作流会截取前300个字符避免输入持续变长。
-    feedback: str = Field(description="给查询Agent的反馈，说明不足或下一次可尝试的方向。")
+    feedback: str = Field(default="", description="下一轮搜索建议，可省略。输出给工作流时始终为字符串。")
+
+    @field_validator("feedback", mode="before")
+    @classmethod
+    def normalize_feedback(cls, value: object) -> str:
+        """保留文本建议；可选建议格式异常时，仍让工作流使用本批通过校验的候选。"""
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list):
+            return "；".join(item.strip() for item in value if isinstance(item, str) and item.strip())
+        return ""
 
 
 class ResearchCandidate(TypedDict):
@@ -65,7 +75,7 @@ class ResearchState(TypedDict):
     provided_urls_only: bool  # 用户明确提供网址时优先读取其同站链接，不自动扩展互联网搜索。
     defer_user_question: bool  # True时资料不足由上层判断，网页图不生成问题、不暂停；默认False。
     workflow_error_stage: str | None  # 图执行失败的节点名；无故障为None，不包含异常原文。
-    workflow_error_kind: str | None  # model_connection、model_timeout、model_service_error或execution_failed；无故障为None。
+    workflow_error_kind: str | None  # model_connection、model_timeout、model_service_error、query_format、page_format或execution_failed；无故障为None。
     target_count: int  # 期望有效网页来源数；不是保证找到的数量。
     max_attempts: int  # 搜索总次数上限，每轮由服务器选择引擎。
     max_pages: int  # 网页读取次数上限，包含失败。

@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool, ToolException
+from langchain_core.exceptions import OutputParserException
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai.chat_models.base import OpenAIAPIError, OpenAIConnectionError, OpenAITimeoutError
@@ -288,7 +289,8 @@ class WebResearchWorkflow:
                 index, error = failure
                 kind = ("model_connection" if isinstance(error, OpenAIConnectionError) else
                         "model_timeout" if isinstance(error, (OpenAITimeoutError, TimeoutError)) else
-                        "model_service_error" if isinstance(error, OpenAIAPIError) else "execution_failed")
+                        "model_service_error" if isinstance(error, OpenAIAPIError) else
+                        "page_format" if isinstance(error, OutputParserException) else "execution_failed")
                 logger.warning("event=webpage_segment_incomplete segment=%d total=%d reason=%s error_location=%s",
                                index, total_chunks, kind, safe_error_location(error))
                 raise PartialPageExtractionError(
@@ -456,6 +458,7 @@ class WebResearchWorkflow:
         result = cast(ResearchState, dict(snapshot.values or fallback))
         result["workflow_error_stage"] = snapshot.next[0] if snapshot.next else None
         result["workflow_error_kind"] = ("model_timeout" if isinstance(error, (OpenAITimeoutError, TimeoutError)) else
+                                          "query_format" if result["workflow_error_stage"] == "query" and isinstance(error, OutputParserException) else
                                           "model_connection" if isinstance(error, OpenAIConnectionError) else "execution_failed")
         return finalize_research(result, question_id=uuid4().hex)
 

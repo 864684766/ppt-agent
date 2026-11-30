@@ -27,11 +27,14 @@ def _set_result_status(result: ResearchState) -> None:
         result["stop_reason"] = "workflow_error"
         result["user_options"] = []
         descriptions = {"model_connection": "模型连接失败", "model_timeout": "模型请求超时",
-                        "model_service_error": "模型服务返回错误", "execution_failed": "网页处理发生错误"}
+                        "model_service_error": "模型服务返回错误", "execution_failed": "网页处理发生错误",
+                        "page_format": "模型提炼结果格式无效，恢复时未取得可核对的内容"}
         reason = descriptions.get(result["workflow_error_kind"], "网页处理发生错误")
         stage = {"fetch": "网页读取或内容提炼阶段", "query": "搜索阶段", "review": "候选检查阶段",
                  "summarize": "网页汇总阶段"}.get(result["workflow_error_stage"] or "", "网页处理阶段")
         result["message"] = f"{stage}{reason}，网页资料处理未完成；已保留完成的结果，请检查服务日志或重试。"
+        if result["workflow_error_kind"] == "query_format":
+            result["message"] = "模型生成的搜索词格式无效，本轮尚未调用搜索引擎。"
         if result["workflow_error_stage"] == "fetch":
             result["message"] += " 当前网页可能仅完成部分分段，不代表全文已处理。"
     elif result["summary_length_exceeded"]:

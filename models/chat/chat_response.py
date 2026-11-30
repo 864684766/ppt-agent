@@ -56,7 +56,7 @@ class ChatReadResponse(BaseModel):
     analysis: RequestAnalysisResult | None = Field(description="需求分析结果；图故障前未产生时为null。")
     summary: MaterialSummaryContent | None = Field(description="跨来源汇总要点和内容问题；未完成时为null。")
     outline: PresentationOutline | None = Field(description="分页PPT大纲；中断时可能包含由已有要点编排的草稿，未产出时为null。")
-    outline_error: Literal["model_timeout", "model_connection", "output_too_long", "generation_failed"] | None = Field(description="模型汇总或大纲生成失败分类；返回程序编排的草稿时仍保留失败分类。")
+    outline_error: Literal["model_timeout", "model_connection", "output_too_long", "generation_failed", "weekly_plan_failed"] | None = Field(description="大纲生成失败分类；weekly_plan_failed 表示未能生成完整周计划。已收集的资料可用于续轮。")
     summary_inputs: list[MaterialInputPoint] = Field(description="汇总输入要点及网页或文件块来源，供point_ids反查。")
     sources: list[ChatResearchSource] = Field(description="已读取网页的标题、地址与截断状态；没有网页时为空。")
     file_sources: dict[str, str] = Field(default_factory=dict, description="文件来源编号到文件名的映射，包含本轮与沿用的文件；用于结合block_ids定位引用。")

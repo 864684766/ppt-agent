@@ -72,7 +72,8 @@ async def test_model_outline_restores_a_point_cited_on_multiple_pages() -> None:
 
 
 @pytest.mark.asyncio
-async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response() -> None:
+@pytest.mark.parametrize("weekly", [False, True])
+async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response(weekly: bool) -> None:
     request_agent = Mock(spec=RequestAnalysisAgent)
     request_agent.analyze.return_value = RequestAnalysisResult(
         status="completed",
@@ -90,15 +91,16 @@ async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response(
     summary_agent = Mock(spec=MaterialSummaryAgent)
     release_summary = asyncio.Event()
 
-    async def slow_summary(**kwargs):
+    async def slow_summary(*args, **kwargs):
         await release_summary.wait()
         raise TimeoutError
 
     summary_agent.summarize.side_effect = slow_summary
+    summary_agent.weekly_plan.side_effect = slow_summary
     web_workflow = Mock(spec=WebResearchWorkflow)
     workflow = MaterialCollectionWorkflow(request_agent=request_agent, web_workflow=web_workflow,
                                           file_agent=file_agent, summary_agent=summary_agent, target_count=2)
-    submission = ChatSubmission(message="只根据附件写PPT大纲。", attachment=ChatAttachmentInput(
+    submission = ChatSubmission(message="只根据附件写每周计划。" if weekly else "只根据附件写PPT大纲。", attachment=ChatAttachmentInput(
         file_name="材料.txt", format="txt", content="资料中的事实。".encode(),
     ))
     attachment = submission.attachment
@@ -122,10 +124,13 @@ async def test_summarization_timeout_keeps_the_cited_file_draft_in_the_response(
             pytest.fail("缺少最终 SSE 结果")
 
     web_workflow.run.assert_not_awaited()
-    summary_agent.summarize.assert_awaited_once()
-    assert summary_agent.summarize.await_args.kwargs["target_count"] == 1
+    if weekly:
+        summary_agent.weekly_plan.assert_awaited_once()
+    else:
+        summary_agent.summarize.assert_awaited_once()
+        assert summary_agent.summarize.await_args.kwargs["target_count"] == 1
     assert response.status == "interrupted"
-    assert response.outline_error == "model_timeout"
+    assert response.outline_error == ("weekly_plan_failed" if weekly else "model_timeout")
     assert response.waiting_question is None
     assert response.outline is not None
     assert response.summary is not None
