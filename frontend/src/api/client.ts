@@ -100,3 +100,13 @@ export async function productionRequest(path: string, method: string, body?: unk
 export function productionEventSource(taskId: string) {
   return new EventSource(base + '/presentations/tasks/' + encodeURIComponent(taskId) + '/events')
 }
+
+export async function workspaceIntent(artifact: string, message: string, signal: AbortSignal) {
+  const response = await fetch(base + '/presentations/' + artifact + '/message-intent', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({message}), signal,
+  })
+  if (!response.ok) throw await failure(response)
+  const {target} = await response.json()
+  if (target !== 'presentation' && target !== 'outline') throw new Error('无法判断本次需求，请重新发送。')
+  return target
+}

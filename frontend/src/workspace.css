@@ -123,3 +123,5 @@
 @keyframes production-step-gradient{from{background-position:120% center}to{background-position:-52% center}}
 
 .outline-node-editor { display: grid; gap: .6rem; margin: .75rem 0; padding: .8rem; border: 1px solid currentColor; border-radius: .65rem; }
+
+.composer-destination { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .8rem; margin-bottom:.5rem; font-size:.8rem; }

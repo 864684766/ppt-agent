@@ -3,7 +3,7 @@ import { FileText, Sparkles } from 'lucide-react'
 import { PresentationPreview } from './PresentationPreview'
 import { useProduction } from "../lib/useProduction"
 import { ProductionStatus } from "./ProductionStatus"
-import { feedbackBody, streamChat } from '../api/client'
+import { feedbackBody, streamChat, workspaceIntent } from '../api/client'
 import type { ChatResult, Outline, Question, Template } from '../api/contracts'
 import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
@@ -23,6 +23,16 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [view, setView] = useState<'chat' | 'outline' | 'preview'>('chat')
   const [outline, setOutline] = useState<Outline | null>(null)
+  const deletedPoints = useRef(new Set<string>())
+  function editOutline(next: Outline) {
+    const kept = new Set(next.slides.flatMap(slide => slide.bullets.flatMap(b => b.point_ids)))
+    for (const slide of outline?.slides ?? []) {
+      for (const bullet of slide.bullets) {
+        for (const id of bullet.point_ids) if (!kept.has(id)) deletedPoints.current.add(id)
+      }
+    }
+    setOutline(next)
+  }
   const [draft, setDraft] = useState(false)
   const [notice, setNotice] = useState('')
   const [previousTaskId, setPreviousTaskId] = useState<string | null>(null)
@@ -36,7 +46,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [artifact, setArtifact] = useState<{id: string; outline: Outline; template: string | null} | null>(null)
   const production = useProduction()
   const building = production.busy
-  const inPreview = view === 'preview'
+  const [routingError, setRoutingError] = useState('')
+  const preview = view === 'preview'
   const answering = production.task?.status === 'awaiting_user'
   const template = selected?.object_key ?? null
   const issues = outline ? buildIssues(outline, template) : []
@@ -61,7 +72,28 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
       return
     }
     if (building) return
-    if (inPreview && artifact) {
+    setRoutingError('')
+    let editPresentation = preview
+    if (artifact && !preview) {
+      if (controller.current) return
+      const request = new AbortController()
+      controller.current = request
+      setBusy(true)
+      try {
+        editPresentation = await workspaceIntent(artifact.id, message, request.signal) === 'presentation'
+      } catch (error) {
+        if (!request.signal.aborted) setRoutingError(error instanceof Error ? error.message : '需求分析失败，请重试。')
+        return
+      } finally {
+        controller.current = null
+        setBusy(false)
+      }
+    }
+    if (editPresentation && artifact) {
+      if (message.length > 2000) {
+        setRoutingError('成品修改要求最多 2000 字，请缩短消息后再发送。')
+        return
+      }
       await production.start(artifact.id + '/feedback', feedbackBody(message, file), id => {
         publish(id, artifact)
       }, () => {
@@ -70,8 +102,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
       })
       return
     }
-    const input = { message, file, templateKey: selected?.object_key ?? null, previousTaskId }
-    setText(''); setFile(null)
+    const input = { message, file, templateKey: template, previousTaskId }
+    setText(current => current.trim() === message ? '' : current); setFile(current => current === file ? null : current)
     await run(input)
   }
 
@@ -89,7 +121,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
       await streamChat(input, request.signal, ({ event: kind, data }) => {
         if (kind === 'progress' && typeof data.message === 'string') update((turn) => ({ ...turn, progress: [...turn.progress, data.message as string] }))
         if (kind === 'thinking' && typeof data.text === 'string') update((turn) => ({ ...turn, thinking: [...turn.thinking, data.text as string] }))
-        if (kind === 'outline_draft' && data.outline) { setOutline(mergeOutline(previousOutline, data.outline as Outline)); setDraft(true); setNotice('') }
+        if (kind === 'outline_draft' && data.outline) { setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
         if (kind === 'error') {
           const message = typeof data.message === 'string' ? data.message : '处理失败。'
           setNotice(message)
@@ -102,13 +134,15 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           setNotice(result.notice)
           if (result.outline) {
             const kind = result.analysis?.plan?.schedule_kind
+            let nextOutline: Outline
             if (kind && kind !== 'none' && !result.outline_error) {
               // 编排可以反复引用同一来源。后端追加时最后一页是新计划，保留手工编辑的旧页。
               const pages = result.outline.slides
-              setOutline(previousOutline && pages.length > 1
+              nextOutline = previousOutline && pages.length > 1
                 ? { ...previousOutline, slides: [...previousOutline.slides, pages[pages.length - 1]] }
-                : result.outline)
-            } else setOutline(mergeOutline(previousOutline, result.outline))
+                : result.outline
+            } else nextOutline = mergeOutline(previousOutline, result.outline, deletedPoints.current)
+            setOutline(nextOutline)
             setDraft(Boolean(result.outline_error))
             if (result.status === 'completed') setView('outline')
           } else if (result.status === 'awaiting_user') setView('chat')
@@ -128,11 +162,13 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
         {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
     <ProductionStatus {...production}  />
-    {view === 'outline' && outline && <OutlinePanel issues={issues} outline={outline} draft={draft} busy={busy || building} onBuild={build} notice={notice} onChange={setOutline} />}
+    {view === 'outline' && outline && <OutlinePanel issues={issues} outline={outline} draft={draft} busy={busy || building} onBuild={build} notice={notice} onChange={editOutline} />}
     {artifact && <div hidden={view !== 'preview'} className="preview-container"><PresentationPreview key={artifact.id} id={artifact.id} title={artifact.outline.title} stale={artifact.outline !== outline || artifact.template !== template} rebuild={build} busy={busy || building} /></div>}
+    {routingError && <p role="alert" className="result-warning">{routingError}</p>}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}
-      placeholder={answering ? '补充刚才的制作要求…' : inPreview ? '想怎样调整这份 PPT？' : '说说你的想法，或者继续补充资料…'}
-      maxLength={inPreview || answering ? 2000 : undefined} busy={busy} disabled={building && !answering}
+      destination={answering ? <strong>回复本次制作确认</strong> : null}
+      placeholder={answering ? '补充刚才的制作要求…' : preview ? '想怎样调整这份 PPT？' : '说说你的想法，或者继续补充资料…'}
+      maxLength={preview || answering ? 2000 : undefined} busy={busy} disabled={building && !answering}
       onStop={() => controller.current?.abort()} templateName={selected?.file_name} />
   </main>
 }

@@ -8,8 +8,9 @@ import httpx
 
 from api.transport.sse_encoder import encode_event
 from api.presentations.feedback_submission import FEEDBACK_BODY, read_production_submission
-from api.presentations.production_runtime import production_agent, build_operation
-from models.presentations.production_task import AppendPageRequest, ProductionTask
+from api.presentations.production_runtime import production_agent, build_operation, workspace_intent
+from models.presentations.production_task import AppendPageRequest, ProductionTask, WorkspaceIntent
+from models.chat.chat_request import ChatRequest
 from config.settings import PROJECT_ROOT, Settings
 from domain.templates.presentation_pdf_converter_contract import PresentationConversionError
 from integrations.templates.gotenberg_converter import GotenbergPdfConverter
@@ -83,6 +84,13 @@ async def build_presentation(body: PresentationBuildRequest, request: Request):
         raise HTTPException(409 if task.status == "awaiting_user" else 502,
                             detail={"task_id":str(task.task_id),"message":task.message})
     return PresentationBuildResponse(artifact_id=task.artifact_id,slide_count=task.slide_count)
+
+
+@router.post("/{artifact_id}/message-intent", response_model=WorkspaceIntent)
+async def message_intent(artifact_id: UUID, body: ChatRequest):
+    """分类当前消息，附件仍由随后接收消息的业务接口处理。"""
+    _file(artifact_id)
+    return await workspace_intent(body.message)
 
 
 @router.post("/{artifact_id}/feedback", openapi_extra=FEEDBACK_BODY, response_model=ProductionTask, status_code=202)

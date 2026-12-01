@@ -74,3 +74,15 @@ OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号�
 对话、大纲和预览共用一份输入草稿，可附一个 TXT、Markdown、PDF、Word、Excel 或 PPTX 参考文件。对话和大纲通过 /chat/stream 提交 message 和 file。预览修改当前成品时用 POST /ppt-agent/v1/presentations/{artifact_id}/feedback，制作等待确认时在任一页签用 POST /ppt-agent/v1/presentations/tasks/{task_id}/answer。两者均接受原 JSON instruction，带附件时使用 multipart/form-data，instruction 为非空文字，file 为单个文件。反馈返回 202，提交答复成功返回 200。验证失败时可替换附件后重新提交。
 
 大纲页可新增内容页和页内要点，手动要点使用 manual: 加 UUID 作为标识。制作反馈按 LLM_TIMEOUT_SECONDS 等待每批模型响应；超时后进入等待确认，回复重试只处理当前批。运行中的阶段变化通过 SSE 推送。
+
+指定页面的文字需与当前模板风格一致时，制作 Agent 可直接调用 ppt-master 调整目标页的简单文字框。对于标题与单行说明组合，存在合适的空白副标题位置时优先使用。
+
+普通正文页按参考页文字框排版。汇总可通过 display、rows 表达编号步骤、列表、表格和同口径分类图。新增页要求搜集数据绘制统计图时，制作流程读取公开网页，以分类、数值、来源序号生成可编辑图表；来源网址写入备注。
+
+大纲页支持删除内容页和单条要点。删除至空后可继续编辑，补齐内容后构建。模板原生形状的换行使用同一文字组件内的 tspan。
+
+原生形状换行时首行写入 text，后续行以 tspan 的 x、dy 表示相对行距。规则命中时日志记录 invalid_paragraph_line_break，任务消息提供可定位的成品页码。
+
+共享输入框以发送时的页签路由。预览页修改成品；对话和大纲页默认完善大纲。已有成品时通过 POST /ppt-agent/v1/presentations/{artifact_id}/message-intent 提交 message，由需求分析模型识别具体成品页编辑，再提交反馈或大纲请求。等待制作确认时优先提交 answer。
+
+追加多页时，按反馈中的主题逐页准备正文或统计图，收齐后一次导出。明确指定新增总页数时先核对意图计划，再核验成品总页数。使用原四页日本旅行文稿验收时，第4页为介绍、第5页为城市指数图、第6页保留结束页。

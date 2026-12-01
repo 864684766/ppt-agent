@@ -229,3 +229,30 @@ async def test_production_event_stream_answer_and_reconnect(tmp_path):
         assert completed["status"] == "completed" and completed["artifact_id"]
         assert await last_event() == completed
         assert (await client.get(f"/presentations/tasks/{uuid4()}/events")).status_code == 404
+
+@pytest.mark.parametrize("instruction, expected", [
+    ("第4页的文字和当前样式不太相符，你要重新分析保证文字和样式相符", True),
+    ("第4页文字和模板风格一致，并且把标题改成交通指南", False),
+])
+def test_scoped_typography_intent(instruction, expected):
+    from agents.presentations.revision_pages import page_typography_request
+    assert page_typography_request(instruction) is expected
+
+@pytest.mark.asyncio
+async def test_two_requested_pages_retry_incomplete_plan():
+    from agents.materials.request_analysis_agent import RequestAnalysisAgent
+    from models.presentations.production_task import RevisionIntent
+
+    model = Mock()
+    invoke = AsyncMock(side_effect=[
+        RevisionIntent(action="append", title="国家介绍"),
+        RevisionIntent(action="append", append_pages=[
+            {"title": "国家介绍", "lines": ["地理概况", "交通"]},
+            {"title": "城市消费指数", "visual_kind": "bar"},
+        ]),
+    ])
+    model.with_structured_output.return_value.ainvoke = invoke
+    agent = RequestAnalysisAgent(model=model, prompt="")
+    intent = await agent.analyze_revision("增加两页，一页介绍，另一页统计", [], [])
+    assert [p.title for p in intent.append_pages] == ["国家介绍", "城市消费指数"]
+    assert invoke.await_count == 2

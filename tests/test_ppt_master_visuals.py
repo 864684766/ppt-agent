@@ -73,3 +73,25 @@ def test_delivery_rejects_wrong_count_and_missing_slide(tmp_path):
                 output.writestr(entry, original.read(entry))
     with pytest.raises(ValueError, match="交付检查失败"):
         renderer.verify_delivery(broken, 1)
+
+def test_two_column_template_keeps_both_body_slots(tmp_path):
+    from lxml import etree
+    from integrations.presentations.template_text_layout import fill_page
+
+    source = tmp_path / "template.svg"
+    source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540">
+      <g data-pptx-source-ref="slide:1" data-pptx-frame="40 20 880 70"><text fill="#123456">标题</text></g>
+      <g data-pptx-source-ref="slide:2" data-pptx-frame="45 150 360 150"><text font-family="Arial">左栏</text></g>
+      <g data-pptx-source-ref="slide:3" data-pptx-frame="510 150 360 150"><text font-family="Arial">右栏</text></g>
+      <rect id="decoration" x="460" y="150" width="8" height="150"/>
+    </svg>''', encoding="utf8")
+    output = tmp_path / "filled.svg"
+    fill_page(source, output, "新标题", ["左列需要换行以容纳较长的资料说明文字并保持模板的双栏结构", "右列内容"])
+    root = etree.parse(output)
+    assert root.xpath("string(//*[@data-pptx-source-ref='slide:3']/*[local-name()='text'])") == "右列内容"
+    assert len(root.xpath("//*[@data-pptx-source-ref='slide:2']/*[local-name()='text']")) == 1
+    label = root.xpath("//*[@data-pptx-source-ref='slide:2']/*[local-name()='text']")[0]
+    assert label.text and len(label) >= 1
+    assert all("dy" in span.attrib and "y" not in span.attrib for span in label)
+    assert "".join(label.itertext()) == "左列需要换行以容纳较长的资料说明文字并保持模板的双栏结构"
+    assert root.xpath("//*[@id='decoration']")

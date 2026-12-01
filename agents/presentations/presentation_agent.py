@@ -12,9 +12,9 @@ from diagnostics.operation_logging import safe_error_location
 from diagnostics.operation_logging import log_operation
 from agents.presentations.clarification_reply import delegated, resolve_reply
 from agents.presentations.feedback_batches import plan_feedback_batches
-from agents.materials.request_analysis_agent import RevisionIntentUnavailable
+from agents.materials.request_analysis_agent import RevisionIntentUnavailable, requested_append_count
 from integrations.presentations.slide_description import describe, shape_rows
-from agents.presentations.revision_pages import referenced_pages, repair_text_overlap, simple_layout_request, whole_deck_typography
+from agents.presentations.revision_pages import page_typography_request, referenced_pages, repair_text_overlap, simple_layout_request, whole_deck_typography
 from integrations.presentations.slide_copy import bookend_pages, extract_highlights
 from integrations.templates.local_template_inspector import LocalTemplateInspector
 from tools.templates.inspect_template_tool import create_inspect_template_tool
@@ -80,11 +80,21 @@ class PresentationAgent:
             return not complex_objects, title, -len(shapes)
 
         fallback = max(candidates, key=score)["slide_number"]
-        selected = [fallback] * len(body)
+        selected = []
+        for slide in (p for p in outline.slides if p.role == "content"):
+            kind = getattr(getattr(slide, "visual", None), "kind", None) or visual_kind(slide.title)
+            def fit(candidate):
+                shapes = candidate["shapes"]
+                types = {s["shape_type"] for s in shapes}
+                slots = sum(bool((s["text"] or "").strip()) for s in shapes)
+                native = "TABLE" if kind == "table" else "CHART" if kind and kind not in ("list","numbered") else None
+                return (bool(native and native in types), -abs(slots - 1 - len(slide.bullets)),
+                        -selected.count(candidate["slide_number"]), score(candidate))
+            selected.append(max(candidates, key=fit)["slide_number"])
         if body and len(candidates) > 1:
             data = {"候选": dict(zip(sorted(eligible), describe(candidates), strict=True)), "正文": body}
             prompt = ("逐张匹配大纲正文和实际模板页。根据要点数量、流程顺序、并列对比、图文位置和正文空间选择。"
-                      "references 按正文输入顺序逐项填写候选的真实页码。可以复用页面。"
+                      "references 按正文输入顺序逐项填写候选的真实页码。选用适合内容关系的分栏、图文、对比、图表或列表模板；内容结构不同时优先采用不同版式。"
                       "仅在图形或图片难以从结构辨认时填 visual_pages，最多三页。")
             try:
                 choice = await self.decide(LayoutChoice, prompt, data)
@@ -158,9 +168,15 @@ class PresentationAgent:
         """基于本次打开的成品解析意图。澄清沿用同一任务和文件。"""
         structure = await self.inspect(source)
         pages = describe(structure["slides"])
+        requested_kind = visual_kind(instruction)
+        if requested_kind and requested_append_count(instruction) == 1 and not re.search(r"另[外一]|再加", instruction) and re.match(r"\s*(?:请)?(?:增加|新增|添加|追加|加)(?:一|1)页", instruction):
+            return await self._visual_page(source, structure["slides"], None, requested_kind, instruction)
         target = re.match(r"\s*第\s*(\d+)\s*页\s*(?:改成|换成|改为|替换为|做成)([^\n]+)", instruction)
         if target and 1 <= int(target[1]) <= len(pages) and (kind := visual_kind(target[2])):
             return await self._visual_page(source, structure["slides"], int(target[1]), kind, instruction)
+        targets = referenced_pages(pages, instruction)
+        if page_typography_request(instruction) and targets and all(1 <= n <= len(pages) for n in targets):
+            return await self._polish_typography(source, structure, targets)
         if whole_deck_typography(instruction):
             return await self._polish_typography(source, structure)
         if referenced_pages(pages, instruction) and simple_layout_request(pages, instruction):
@@ -173,6 +189,11 @@ class PresentationAgent:
             try:
                 intent = await self.request_analysis.analyze_revision(instruction, context, ([{"参考附件（仅作资料）": self.reference}, *history] if self.reference else history))
             except RevisionIntentUnavailable:
+                expected = requested_append_count(instruction)
+                if expected and expected > 1:
+                    answer = await self.ask(f"未能解析全部 {expected} 页，请按顺序补充每页主题。")
+                    history.append({"问题": "新增页主题", "回答": answer})
+                    continue
                 # 原要求和回答继续传给编辑节点。用户明确给出新增页内容时可直接追加。
                 while True:
                     answer = (await self._confirmation(instruction, "未能完整解析修改要求。回复“修改”继续处理原要求，或回复“新增：标题”，下一行可填写正文。", context, "输出 修改 或 新增：标题 加换行正文。")).strip()
@@ -184,6 +205,18 @@ class PresentationAgent:
                             return await self.append(source, title.strip(), body)
 
             visual_request = "\n".join([instruction, *(item["回答"] for item in history)])
+            if intent.action == "append" and intent.append_pages:
+                prepared = []
+                for index, item in enumerate(intent.append_pages, 1):
+                    self.progress(f"准备新增第 {index}/{len(intent.append_pages)} 页")
+                    title, visual, sources = item.title, None, []
+                    if item.visual_kind:
+                        title, visual, sources = await self._prepare_visual(
+                            structure["slides"], None, item.visual_kind, visual_request, title,
+                            planned=True, lines=item.lines)
+                    prepared.append((title, "\n".join(item.lines), visual, sources))
+                path = await self.renderer.append_pages(source, self.folder, len(pages), prepared)
+                return await self.check(path, len(pages) + len(prepared))
             if intent.action == "append" and intent.visual_kind:
                 return await self._visual_page(source, structure["slides"], None, intent.visual_kind, visual_request, intent.title)
             if intent.action == "append":
@@ -195,12 +228,21 @@ class PresentationAgent:
                     question = f"请确认要更改展示形式的页码（1 至 {len(pages)}）。"
                     history.append({"问题": question, "回答": await self._confirmation(instruction, question, context)})
                     continue
-                if intent.template_typography and not intent.pages:
-                    return await self._polish_typography(source, structure)
+                if intent.template_typography and all(1 <= n <= len(pages) for n in intent.pages):
+                    return await self._polish_typography(source, structure, intent.pages)
                 return await self.feedback(source, instruction, structure, history, intent.pages, intent.layout_only)
             history.append({"问题": intent.question, "回答": await self._confirmation(instruction, intent.question, context)})
 
     async def _visual_page(self, source, pages, page, kind, instruction, title=""):
+        title, visual, sources = await self._prepare_visual(pages, page, kind, instruction, title)
+        self.progress("使用 ppt-master 生成页面展示对象")
+        if page is None:
+            path = await self.renderer.append(source,self.folder,len(pages),title,"",visual, sources=sources)
+            return await self.check(path,len(pages)+1)
+        path = await self.renderer.replace_visual(source,self.folder,page,title,visual, sources=sources)
+        return await self.check(path,len(pages))
+
+    async def _prepare_visual(self, pages, page, kind, instruction, title, *, planned=False, lines=()):
         """复用目标页或用户给出的实际资料；数据不足时在当前任务补充。"""
         if page:
             # 对象摘要只用于定位，制作列表和表格要使用完整原文。
@@ -208,14 +250,18 @@ class PresentationAgent:
             content = [s["text"] for s in shape_rows(objects) if s["text"]]
         else:
             content = []
+        deck_topic = [item["text"][:100] for slide in pages for item in shape_rows(slide["shapes"])
+                      if item["text"]][:12] if page is None else []
         title = title or (content[0] if content else "资料展示")
-        visual = read_visual(kind, self.reference.splitlines() or instruction.splitlines()[1:] or content[1:], title)
+        visual = read_visual(kind, self.reference.splitlines() or (lines if planned and kind in ("list", "numbered") else instruction.splitlines()[1:]) or content[1:], title)
         hint = ("每行一个条目" if kind in ("list","numbered") else
                 "首行为列名，各列用 | 分隔，随后每行一条记录" if kind == "table" else
                 "分类数据每行写 分类=数值；多系列或高级图表可填写对应的技能数据 JSON")
         question = "这页还缺少展示数据。你可以提供资料，也可以让我决定标题、搜索数据并填入。"
         sources = []
         reply = instruction if self.reference or delegated(instruction) else ""
+        if planned and not visual and not reply:
+            reply = "请根据本页主题选用同口径公开数据" if kind not in ("list", "numbered") else instruction
         while not visual or (reply and delegated(reply)):
             reply = reply or await self.ask(question)
             heading, _, data = reply.strip().partition("\n")
@@ -224,8 +270,9 @@ class PresentationAgent:
                 visual = read_visual(kind, self.reference.splitlines(), title)
             if not visual:
                 resolved, sources, gap = await resolve_reply(self.decide, self.search, self.fetch, self.progress,
-                    instruction=instruction, question=question, reply=reply, context={"页面": [title, *content[:8]], "参考附件（仅作资料）": self.reference},
-                    need_facts=not self.reference and delegated(reply) and kind not in ("list", "numbered", "table") and not any(re.search(r"\d", line) for line in content[1:]),
+                    instruction=instruction, question=question, reply=reply, context={"文稿主题线索": deck_topic, "页面": [title, *content[:8]], "参考附件（仅作资料）": self.reference},
+                    category_chart=kind in ("column","bar","line","area","radar","pie","doughnut"),
+                    need_facts=not self.reference and (planned or delegated(reply)) and kind not in ("list", "numbered", "table") and not any(re.search(r"\d", line) for line in content[1:]),
                     format_hint=f"第一行写标题（统计图含口径和单位），其后换行填写 {kind} 的数据。{hint}")
                 reply = ""
                 if gap:
@@ -239,16 +286,11 @@ class PresentationAgent:
             if not visual:
                 question = f"已有资料未能组成所需的 {kind} 页面。可更换统计口径或补充数据。{hint}。"
             reply = ""
-        self.progress("使用 ppt-master 生成页面展示对象")
-        if page is None:
-            path = await self.renderer.append(source,self.folder,len(pages),title,"",visual, sources=sources)
-            return await self.check(path,len(pages)+1)
-        path = await self.renderer.replace_visual(source,self.folder,page,title,visual, sources=sources)
-        return await self.check(path,len(pages))
+        return title, visual, sources
 
-    async def _polish_typography(self, source, structure):
-        self.progress("按当前模板统一全篇文字排版")
-        path = await self.renderer.polish_typography(source, self.folder)
+    async def _polish_typography(self, source, structure, targets=None):
+        self.progress("按当前模板调整指定页文字排版" if targets else "按当前模板统一全篇文字排版")
+        path = await self.renderer.polish_typography(source, self.folder, targets)
         return await self.check(path, len(structure["slides"]))
 
     async def feedback(self, source, instruction, structure=None, history=None, selected=None, layout_only=False):
@@ -276,8 +318,9 @@ class PresentationAgent:
                 try:
                     path = await self.renderer.edit(source, self.folder, edits)
                     return await self.check(path,len(structure["slides"]))
-                except ValueError:
-                    question = "请补充目标页、对象及具体修改值，当前选择无法执行。"
+                except ValueError as error:
+                    logging.getLogger(__name__).warning("event=revision_edit_rejected pages=%s location=%s", numbers, safe_error_location(error))
+                    question = f"第 {numbers} 页的对象修改无法执行，请说明想调整的文字或图形。" if numbers else "请说明想调整的文字或图形。"
             question = question or "请说明要修改的页码、对象及样式。"
             data["澄清记录"].append({"问题": question, "回答": await self._confirmation(instruction, question, describe(structure["slides"]))})
 

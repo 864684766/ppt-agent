@@ -69,6 +69,8 @@ class MaterialOutlineSection(BaseModel):
 
     title: str = Field(min_length=1, description="概括这页要点的简短标题。")
     keys: list[str] = Field(min_length=1, description="本页按顺序使用的条目编号，如k1。")
+    display: Literal["list", "numbered", "table", "column", "line"] | None = Field(default=None, description="需要结构化展示时选用的形式，普通内容留空沿用模板。")
+    rows: list[str] = Field(default_factory=list, max_length=16, description="分类图每行 分类=数值；表格为列名和数据行，以竖线分列。")
 
 
 class MaterialOutlineDraft(MaterialSummaryContent):

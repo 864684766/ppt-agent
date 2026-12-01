@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from domain.presentations.presentation_quality_error import PresentationQualityError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from models.presentations.production_task import ProductionTask
 
@@ -101,6 +102,8 @@ class ProductionJobs:
             detail = getattr(error, "detail", None)
             task.status = "failed"
             task.message = detail.get("message", "制作失败。") if isinstance(detail, dict) else f"{task.message}阶段失败，请重试或查看服务日志。"
+            if isinstance(error, PresentationQualityError):
+                task.message = str(error)
             logger.info("event=presentation_terminal task_id=%s status=failed",task.task_id)
 
         finally:

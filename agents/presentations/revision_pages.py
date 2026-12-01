@@ -57,3 +57,12 @@ def whole_deck_typography(message):
              r"保持|一致|统一|调整|优化|美观|大方|保证|按照|沿用|一下|并且|以及|需要|请|和|是|再|的|上|要")
     return not re.sub(words, "", compact)
 
+
+
+def page_typography_request(message):
+    """仅匹配指定页沿用当前模板的文字样式要求；混合操作交由意图模型分析。"""
+    words = (r"第\s*\d+\s*页|文字|字体|正文|标题|排版|格式|样式|风格|模板|当前|"
+             r"不太相符|不相符|不太一致|不一致|保持|一致|统一|匹配|相符|协调|"
+             r"重新|分析|调整|优化|美观|大方|保证|按照|沿用|一下|并且|以及|需要|请|你|和|与|的|要|[\s，。、,！!]")
+    return bool(re.search(r"第\s*\d+\s*页", message) and re.search("样式|风格|模板", message)
+                and re.search("文字|字体|正文|标题|排版", message) and not re.sub(words, "", message))

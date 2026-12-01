@@ -3,49 +3,69 @@ import json
 import runpy
 from lxml import etree
 from integrations.presentations.ppt_master_svg_edits import SVG
+from integrations.presentations.template_text_layout import fill_page
 
 
 def write_visual(path, destination, title, visual, scripts):
     tree = etree.parse(path, etree.XMLParser(resolve_entities=False,no_network=True))
     root = tree.getroot()
     _, _, w, h = map(float,root.get("viewBox").split())
-    for child in list(root):
-        if child.get("data-pptx-source-ref","").startswith("slide:") or child.tag == SVG+"text":
-            root.remove(child)
+    if visual.kind in ("list", "numbered"):
+        items = [("• " if visual.kind == "list" else f"{i}. ") + item
+                 for i, item in enumerate(visual.data["items"], 1)]
+        fill_page(path, destination, title, items)
+        return
 
-    def text(parent,x,y,value,size):
-        node = etree.SubElement(parent,SVG+"text",x=str(x),y=str(y),fill="#23435A")
-        node.set("font-size",str(size))
-        node.text=value
-
-    text(root,w*.07,h*.13,title,min(36,w*.84/max(1,len(title))))
-    if visual.kind in ("list","numbered"):
-        items=visual.data["items"]
-        for i,item in enumerate(items):
-            prefix="• " if visual.kind=="list" else f"{i+1}. "
-            text(root,w*.09,h*(.24+.68*i/len(items)),prefix+item,min(26,h*.54/len(items),w*.8/(len(item)+4)))
+    # 优先使用原生图表/表格的区域，其次取参考页中最大的正文区域。
+    groups = [g for g in root if g.get("data-pptx-source-ref", "").startswith("slide:")]
+    frames = {g: tuple(map(float, g.get("data-pptx-frame").split())) for g in groups if g.get("data-pptx-frame")}
+    text_groups = [g for g in frames if list(g.iter(SVG + "text"))]
+    heading = min(text_groups, key=lambda g: frames[g][1], default=None)
+    regions = [g for g, (x, y, width, height) in frames.items() if g is not heading and
+               width >= w*.32 and height >= h*.25 and (g in text_groups or g.get("data-pptx-replace-with") in ("table","chart"))]
+    chosen = max(regions, key=lambda g: (g.get("data-pptx-replace-with") in ("table","chart"), frames[g][2]*frames[g][3]), default=None)
+    x, y, width, height = frames[chosen] if chosen is not None else (w*.08,h*.22,w*.84,h*.68)
+    for group in groups:
+        if group is heading:
+            continue
+        frame = frames.get(group)
+        # 替换正文区的示例对象。保留区外配图、装饰和整页底图。
+        overlaps = frame and frame[0] < x+width and frame[0]+frame[2] > x and frame[1] < y+height and frame[1]+frame[3] > y
+        backdrop = frame and frame[2] >= .97*w and frame[3] >= .97*h
+        if group in text_groups or (overlaps and not backdrop):
+            root.remove(group)
+    tx, ty, tw, th = frames[heading] if heading is not None else (w*.07,h*.05,w*.86,h*.11)
+    parent = heading if heading is not None else root
+    style = {}
+    for node in list(parent.iter(SVG+"text")) if heading is not None else []:
+        if not style:
+            style = {k:node.get(k) for k in ("fill","font-family","font-weight") if node.get(k)}
+        node.getparent().remove(node)
+    size = min(36, th*.72, (tw-8)/max(1,len(title)*1.2))
+    node = etree.SubElement(parent,SVG+"text",x=str(tx+4),y=str(ty+th*.5+size*.32), **style)
+    node.set("font-size",str(size))
+    node.text = title
+    is_table=visual.kind=="table"
+    group=etree.SubElement(root,SVG+"g",id="slide-data")
+    group.set("data-pptx-replace-with","table" if is_table else "chart")
+    group.set("data-pptx-native-authority","json")
+    payload={**visual.data,"name":"slide-data","x":x,"y":y,"width":width,"height":height}
+    if is_table:
+        payload["schema"]="ppt-master.semantic-table.v2"
     else:
-        is_table=visual.kind=="table"
-        group=etree.SubElement(root,SVG+"g",id="slide-data")
-        group.set("data-pptx-replace-with","table" if is_table else "chart")
-        group.set("data-pptx-native-authority","json")
-        payload={**visual.data,"name":"slide-data","x":w*.08,"y":h*.21,"width":w*.84,"height":h*.70}
-        if is_table:
-            payload["schema"]="ppt-master.semantic-table.v2"
-        else:
-            payload.update(type=visual.kind)
-            payload.setdefault("show_legend",True)
-        etree.SubElement(group,SVG+"metadata",type="application/json").text=json.dumps(payload,ensure_ascii=False)
-        # 常规图表的 SVG 视图也复用技能自己的绘制函数。
-        preview=None
-        if not is_table:
-            render=runpy.run_path(str(scripts/"pptx_to_svg/normalized_chart_svg.py"))["render_normalized_chart_svg"]
-            preview=render(payload,[])
-        if preview:
-            fragment=etree.fromstring(f'<svg xmlns="{SVG[1:-1]}">{preview}</svg>'.encode())
-            group.extend(list(fragment))
-        else:
-            # 表格以及无 SVG 预览器的高级图表，最终预览取原生对象的 PDF 渲染。
-            etree.SubElement(group,SVG+"rect",x=str(payload["x"]),y=str(payload["y"]),
-                             width=str(payload["width"]),height=str(payload["height"]),fill="#FFFFFF")
+        payload.update(type=visual.kind)
+        payload.setdefault("show_legend",True)
+    etree.SubElement(group,SVG+"metadata",type="application/json").text=json.dumps(payload,ensure_ascii=False)
+    # 常规图表的 SVG 视图也复用技能自己的绘制函数。
+    preview=None
+    if not is_table:
+        render=runpy.run_path(str(scripts/"pptx_to_svg/normalized_chart_svg.py"))["render_normalized_chart_svg"]
+        preview=render(payload,[])
+    if preview:
+        fragment=etree.fromstring(f'<svg xmlns="{SVG[1:-1]}">{preview}</svg>'.encode())
+        group.extend(list(fragment))
+    else:
+        # 表格以及无 SVG 预览器的高级图表，最终预览取原生对象的 PDF 渲染。
+        etree.SubElement(group,SVG+"rect",x=str(payload["x"]),y=str(payload["y"]),
+                         width=str(payload["width"]),height=str(payload["height"]),fill="#FFFFFF")
     tree.write(destination,encoding="utf8")

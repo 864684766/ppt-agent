@@ -7,7 +7,7 @@ VISUAL_NAMES = {"编号列表":"numbered","有序列表":"numbered","列表":"li
     "柱状图":"column","柱形图":"column","条形图":"bar","折线图":"line","面积图":"area","饼状图":"pie","饼图":"pie",
     "圆环图":"doughnut","环形图":"doughnut","雷达图":"radar","散点图":"scatter","气泡图":"bubble",
     "组合图":"combo","树状图":"treemap","旭日图":"sunburst","直方图":"histogram","帕累托图":"pareto",
-    "箱线图":"boxWhisker","瀑布图":"waterfall","漏斗图":"funnel","股票图":"stock"}
+    "箱线图":"boxWhisker","瀑布图":"waterfall","漏斗图":"funnel","股票图":"stock","统计图":"column","图表":"column"}
 
 
 def visual_kind(text):

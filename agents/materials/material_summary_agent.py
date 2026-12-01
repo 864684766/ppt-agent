@@ -1,6 +1,7 @@
 """汇总已提炼资料；只处理要点，不读取文件或网页正文。"""
 
 import asyncio
+import re
 import json
 import logging
 from time import perf_counter
@@ -17,6 +18,7 @@ from domain.materials.material_model_identifiers import MaterialModelIdentifiers
 from domain.materials.weekly_plan import schedule_slide
 from models.materials.action_schedule import ActionSchedule
 from models.materials.material_summary import SkillOutlineNotes, MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
+from domain.presentations.visual_data import read_visual
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 
 logger = logging.getLogger(__name__)
@@ -218,8 +220,18 @@ class MaterialSummaryAgent:
             for section in response.sections:
                 if any(key not in bullets for key in section.keys):
                     raise MaterialSummaryOutputError("大纲引用了不存在的要点编号。")
-                slides.append(OutlineSlide(role="content", title=section.title,
-                    bullets=[bullets[key].model_copy(deep=True) for key in dict.fromkeys(section.keys)]))
+                selected = [bullets[key].model_copy(deep=True) for key in dict.fromkeys(section.keys)]
+                evidence = [b.content for b in selected]
+                visual = None
+                if section.display in ("list", "numbered"):
+                    visual = read_visual(section.display, evidence, section.title)
+                elif section.display and section.rows:
+                    # 数据展示只能引用本页所选要点的数字。
+                    number = r"-?\d+(?:\.\d+)?"
+                    supported = set(re.findall(number, " ".join(evidence)))
+                    if set(re.findall(number, " ".join(section.rows))) <= supported:
+                        visual = read_visual(section.display, section.rows, section.title)
+                slides.append(OutlineSlide(role="content", title=section.title, bullets=selected, visual=visual))
             outline = PresentationOutline(title=response.title, slides=slides)
             points = [MaterialMergedPoint(content=bullet.content, point_ids=bullet.point_ids.copy())
                       for slide in slides for bullet in slide.bullets]

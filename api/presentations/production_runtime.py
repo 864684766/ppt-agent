@@ -17,6 +17,19 @@ from integrations.templates.pdfium_page_renderer import PdfiumPageRenderer
 from domain.uploads.office_package_validation import validate_office_package
 
 
+def request_analyzer(model):
+    return RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
+
+
+async def workspace_intent(message: str):
+    settings = Settings()
+    async with httpx.AsyncClient() as client:
+        model = create_langchain_model(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
+            model_name=settings.get_model("outline"), timeout_seconds=settings.llm_timeout_seconds,
+            max_tokens=settings.llm_max_tokens, http_client=client)
+        return await request_analyzer(model).workspace_intent(message)
+
+
 @asynccontextmanager
 async def production_agent(folder, progress, ask):
     settings = Settings()
@@ -46,7 +59,7 @@ async def production_agent(folder, progress, ask):
             return results
 
         model = make_model(settings.get_model("outline"))
-        analysis = RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
+        analysis = request_analyzer(model)
         yield PresentationAgent(folder, model, progress, ask, vision, request_analysis=analysis, search=search, fetch=fetch,
                                 feedback_timeout_seconds=settings.llm_timeout_seconds,
                                 renderer=PptMasterRenderer(PROJECT_ROOT / "skills"))

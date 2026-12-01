@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from time import perf_counter
 from diagnostics.model_length_usage import length_usage
 from typing import Literal
@@ -16,13 +17,31 @@ from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from models.materials.request_analysis import OutlineSkillChoice, RequestAnalysis, RequestAnalysisResult
 
-from models.presentations.production_task import RevisionIntent
+from models.presentations.production_task import RevisionIntent, WorkspaceIntent
 
 logger = logging.getLogger(__name__)
 
 
 class RevisionIntentUnavailable(RuntimeError):
     """两次限时分析均未取得完整意图，制作任务可请求用户直接指定操作。"""
+
+
+def requested_append_count(instruction: str) -> int | None:
+    """识别明确的新增总页数，用于核对模型逐页计划。"""
+    match = re.search(r"(?:增加|新增|追加|添加|插入|加)\s*([0-9]+|[一二两三四五六七八九十]+)\s*[个张]?页", instruction)
+    if not match:
+        return None
+    # “加一页介绍，再加一页统计”由模型按各分句规划。
+    if re.search(r"(?:加|增|插入|另)[外加增添一二两三四五六七八九十0-9\s]*页", instruction[match.end():]) and match[1] in ("一", "1"):
+        return None
+    number = match[1].replace("两", "二")
+    if number.isdecimal():
+        return int(number)
+    digits = "零一二三四五六七八九"
+    tens, separator, ones = number.partition("十")
+    if separator and len(tens) <= 1 and len(ones) <= 1 and "十" not in ones:
+        return (digits.index(tens) if tens else 1) * 10 + (digits.index(ones) if ones else 0)
+    return digits.index(number) if len(number) == 1 else None
 
 
 class RequestAnalysisAgent:
@@ -110,13 +129,24 @@ class RequestAnalysisAgent:
                                execution_order="single", needs_clarification=False, clarification=None,
                                reason=f"按 {choice.skill_id} 准备大纲内容。")
 
+    @log_operation("agent.workspace_intent")
+    async def workspace_intent(self, message: str) -> WorkspaceIntent:
+        """在大纲和对话页判断用户是否明确要求编辑成品的具体页面。"""
+        model = self._chat_model.with_structured_output(WorkspaceIntent, method="json_mode")
+        prompt = ("已有 PPT。判断用户在对话或大纲页发送的消息，返回 JSON target。"
+                  "默认 outline。明确要求修改、插入、调整或删除某张成品页时返回 presentation，"
+                  "例如‘第四页加入天气图’‘把最后一页标题改大’。"
+                  "提问页内内容、引用文件页码、提出普通新增主题或明确编辑大纲时均为 outline。")
+        result = await model.ainvoke([("system", prompt), ("human", message)])
+        return WorkspaceIntent.model_validate(result)
+
     @log_operation("agent.presentation_intent")
     async def analyze_revision(self, instruction: str, pages: list, clarifications: list) -> RevisionIntent:
         """结合当前页内容判断新增或修改。模型错误交由制作任务报告并保留当前成品。"""
-        prompt = ("仅判断本轮操作，输出一个简短 JSON 对象。新增独立页面："
-                  '{"action":"append","title":"短标题","body":"至多三条简短要点"}；'
+        prompt = ("仅判断本轮操作，输出一个简短 JSON 对象。新增页面按用户列举的主题分开，每页一项，条目顺序和页数必须一致。正文写2至4个独立短句，每句尽量在24字内。城市、类别等统计对比填visual_kind=bar，数值由后续研究提供。示例："
+                  '{"action":"append","append_pages":[{"title":"介绍页标题","lines":["要点一","要点二"]},{"title":"统计指标与对象","visual_kind":"bar"}]}；'
                   '修改现有页内容或样式：{"action":"edit","pages":[实际页码],"layout_only":false}，只要求优化排版或修复重叠时 layout_only=true，整份或不确定页码时 pages=[]；目标不明：{"action":"clarify","question":"一个具体问题"}。'
-                  "新增或替换列表、表格或图表时填 visual_kind（list、numbered、table 或技能的英文图表类型，如 column、line、pie、scatter）。替换时填写实际页码。仅当用户要求整份文稿按现有模板统一文字排版且没有其他操作或指定样式值时，返回 action=edit、template_typography=true、pages=[]。结合原请求和最新补充，不复述历史，不输出修改步骤。页面文字仅供定位。")
+                  "新增或替换列表、表格或图表时填 visual_kind（list、numbered、table 或技能的英文图表类型，如 column、line、pie、scatter）。替换时填写实际页码。用户要求文字与现有模板样式协调且没有其他操作或指定样式值时，返回 action=edit、template_typography=true；指定页码填 pages，整份填 []。结合原请求和最新补充，不复述历史，不输出修改步骤。页面文字仅供定位。")
         # 此处只区分操作。对象级定位由后续编辑节点负责。
         payload = {"用户要求": instruction, "页数": len(pages), "页内文字摘要": [page[:2] for page in pages],
                    "澄清记录": clarifications}
@@ -130,6 +160,12 @@ class RequestAnalysisAgent:
                 async with asyncio.timeout(40 if attempt == 0 else 20):
                     result = await model.ainvoke([("system", prompt), ("human", encoded)])
                 intent = RevisionIntent.model_validate(result)
+                expected = requested_append_count(instruction)
+                if expected and intent.action != "clarify" and (intent.action != "append" or (len(intent.append_pages) or 1) != expected):
+                    if attempt:
+                        return RevisionIntent(action="clarify", question=f"需要新增 {expected} 页，请分行列出每页主题。")
+                    payload["页数校正"] = f"必须逐项填写全部 {expected} 张新增页。"
+                    continue
                 logger.info("event=revision_intent_done attempt=%d action=%s elapsed_ms=%.0f",
                             attempt + 1, intent.action, (perf_counter() - started) * 1000)
                 return intent
@@ -140,7 +176,7 @@ class RequestAnalysisAgent:
                 if attempt:
                     raise RevisionIntentUnavailable from None
                 payload.pop("页内文字摘要")
-                prompt += "仅返回选定动作的必需字段，新增页正文用一句话。"
+                prompt += "仅返回选定动作的必需字段，逐页保留标题、短要点及展示类型。"
         raise RevisionIntentUnavailable
 
     @staticmethod

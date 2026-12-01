@@ -278,3 +278,11 @@ OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号�
 制作反馈解析器创建内部 ProductionSubmission，instruction 为用户填写的要求，reference 为本次文件的可读文字。制作 Agent 在当前任务内使用该资料。
 
 OutlineBullet.point_ids 在手动新增时用 manual: 加 UUID 标记用户撰写的要点。
+
+RevisionIntent.template_typography 结合 pages 区分指定页面与整份文字排版。
+
+MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折线类型。rows 为按序展示的数据行。ClarificationDecision.chart_title、observations 是制作模型返回的指标标题和分类观测，ChartObservation 含 label、value、source（已读网页的 1 起序号）。
+
+WorkspaceIntent 是工作区消息意图接口的输出，由 RequestAnalysisAgent 创建，前端按 target 分派消息。
+
+制作内部契约 RevisionIntent.append_pages 由需求分析模型生成，PresentationAgent 按顺序消费。PlannedAppendPage 包含 title、lines 和 visual_kind。

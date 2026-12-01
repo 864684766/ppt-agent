@@ -46,19 +46,26 @@ class FeedbackPlan(BaseModel):
     edits: list[ObjectEdit] = Field(default_factory=list, max_length=200, description="已定位的样式或文字修改列表。")
 
 class AppendPageRequest(BaseModel):
-    title: str = Field(min_length=1,max_length=200,pattern=r"\S",description="追加到成品末尾的页面标题。")
+    title: str = Field(min_length=1,max_length=200,pattern=r"\S",description="新增正文页标题，排在结束页之前。")
     body: str = Field(default="",max_length=1000,description="该页可编辑正文，允许换行或留空。")
 
 class ProjectionCopy(BaseModel):
     pages: list[list[str]] = Field(description="按所给页面顺序，每页1至4条独立、简短的演示要点，每条最多48个字符。")
 
 
+class PlannedAppendPage(BaseModel):
+    title: str = Field(min_length=1, max_length=200, pattern=r"\S", description="本页独立主题标题。")
+    lines: list[str] = Field(default_factory=list, max_length=4, description="文字页的独立短句，按放映顺序填写。统计页留空。")
+    visual_kind: VisualKind | None = Field(default=None, description="本页展示形式，统计比较选择柱形或条形图，普通正文留空。")
+
+
 class RevisionIntent(BaseModel):
     """当前成品的单次自然语言反馈，可进入澄清后再分析。"""
+    append_pages: list[PlannedAppendPage] = Field(default_factory=list, description="按用户顺序列出全部新增页面，每个独立主题占一项。")
     action: Literal["append", "edit", "clarify"] = Field(description="新增一页、修改已有页面或询问用户。")
     visual_kind: VisualKind | None = Field(default=None, description="新增或替换整页展现形式时选择列表、表格或技能图表类型，否则为空。")
     pages: list[int] = Field(default_factory=list, description="编辑涉及的真实页码，从1起；整份或无法定位时为空。")
-    template_typography: bool = Field(default=False, description="整份演示文稿采用当前模板风格统一文字格式，且无改写文案、指定样式值或其他操作。")
+    template_typography: bool = Field(default=False, description="指定页面或整份演示文稿采用当前模板风格统一文字格式，且无改写文案、指定样式值或其他操作。")
     layout_only: bool = Field(default=False, description="只要求优化排版、分隔标题正文且无指定颜色、文字或坐标时为真。")
     title: str = Field(default="", max_length=200, description="新增页标题，append 时必填。")
     body: str = Field(default="", max_length=1000, description="新增页正文，可为空。")
@@ -66,13 +73,25 @@ class RevisionIntent(BaseModel):
 
     @model_validator(mode="after")
     def require_payload(self):
-        if self.action == "append" and not self.title.strip():
+        if self.action == "append" and not self.append_pages and not self.title.strip():
             raise ValueError("新增页缺少标题。")
         if self.action == "clarify" and not self.question.strip():
             raise ValueError("澄清缺少问题。")
         return self
+class ChartObservation(BaseModel):
+    label: str = Field(min_length=1, max_length=100, description="分类名称或时点。")
+    value: float = Field(allow_inf_nan=False, description="与同组其他观测口径一致的有限数值。")
+    source: int = Field(ge=1, description="包含该观测的网页序号，从 1 起。")
+
+
 class ClarificationDecision(BaseModel):
     """制作模型根据当前问题、用户授权与已有资料选择下一步。"""
     action: Literal["answer", "search", "gap"] = Field(description="给出可执行的决定、查询公开资料，或指出仍缺少的事实。")
     text: str = Field(min_length=1, max_length=4000, description="决定及数据、精简的公开主题查询词，或具体资料缺口。")
     sources: list[int] = Field(default_factory=list, description="用于决定的已读取网页序号，从 1 起。")
+
+    chart_title: str = Field(default="", max_length=180, description="搜集分类数值时的指标、时段、单位或量表。")
+    observations: list[ChartObservation] = Field(default_factory=list, max_length=20, description="分类统计图使用的逐项观测，仅从已读取网页提取。")
+
+class WorkspaceIntent(BaseModel):
+    target: Literal["outline", "presentation"] = Field(description="普通需求完善大纲。明确要求编辑成品中的具体页面时取 presentation。")
