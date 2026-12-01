@@ -38,3 +38,33 @@ async def test_new_skill_discovered_and_failed_read_stops(tmp_path):
     outcome = await workflow.run(thread_id="read-failure", question="做园艺入门PPT")
     assert outcome["status"] == "interrupted" and outcome["outline"] is None
     web.run.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_first_skill_outline_retains_citations_without_second_model_call():
+    from models.materials.material_summary import SkillOutlineCopy
+    from models.materials.request_analysis import RequestAnalysisResult
+    from workflows.materials.outline_preview import outline_preview
+
+    plan = RequestAnalysis(source_mode="skill", skill_id="garden", execution_order="single",
+                           needs_clarification=False, clarification=None, reason="园艺")
+    request = Mock(analyze=AsyncMock(return_value=RequestAnalysisResult(status="completed", plan=plan,
+                                                                        message="已匹配", error_code=None)))
+    summary = AsyncMock()
+    summary.prepare_skill_outline.return_value = SkillOutlineCopy(
+        title="阳台种植", slides=[{"title":"育苗", "bullets":["选种","播种"]}])
+    workflow = MaterialCollectionWorkflow(request_agent=request, read_skill=Mock(ainvoke=AsyncMock(
+        return_value={"content":"技能说明"})), summary_agent=summary, file_agent=AsyncMock(), web_workflow=AsyncMock())
+    preview = Mock()
+    token = outline_preview.set(preview)
+    try:
+        result = await workflow.run(thread_id="first", question="介绍阳台种植")
+    finally:
+        outline_preview.reset(token)
+    assert result["status"] == "completed" and result["outline_error"] is None
+    assert preview.call_args.args[0].model_dump() == result["outline"]
+    ids = [p["point_id"] for p in result["summary_inputs"]]
+    assert ids == ["skill:garden:1", "skill:garden:2"]
+    assert ids == [b["point_ids"][0] for b in result["outline"]["slides"][0]["bullets"]]
+    assert result["report"]["source_count"] == 1
+    summary.summarize.assert_not_awaited()
+    summary.prepare_skill_notes.assert_not_awaited()

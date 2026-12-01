@@ -95,3 +95,19 @@ def test_two_column_template_keeps_both_body_slots(tmp_path):
     assert all("dy" in span.attrib and "y" not in span.attrib for span in label)
     assert "".join(label.itertext()) == "左列需要换行以容纳较长的资料说明文字并保持模板的双栏结构"
     assert root.xpath("//*[@id='decoration']")
+
+def test_ripple_is_editable_geometry_on_page_without_text(tmp_path):
+    from lxml import etree
+    from integrations.presentations.ppt_master_svg_edits import update_svg
+    from models.presentations.production_task import ObjectEdit
+    from pydantic import ValidationError
+
+    path = tmp_path / "page.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540"><rect id="background"/></svg>')
+    update_svg(path, [ObjectEdit(page=5, decoration="ripple", color="#23758C")])
+    root = etree.parse(path)
+    curves = root.xpath("//*[local-name()='path']")
+    assert len(curves) == 4 and all(c.get("stroke") == "#23758C" and " C " in c.get("d") for c in curves)
+    assert root.xpath("//*[@id='background']")
+    with pytest.raises(ValidationError):
+        ObjectEdit(page=5, decoration="ripple", shape_id=2)

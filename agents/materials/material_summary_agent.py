@@ -17,7 +17,7 @@ from diagnostics.operation_logging import log_operation
 from domain.materials.material_model_identifiers import MaterialModelIdentifiers
 from domain.materials.weekly_plan import schedule_slide
 from models.materials.action_schedule import ActionSchedule
-from models.materials.material_summary import SkillOutlineNotes, MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
+from models.materials.material_summary import SkillOutlineCopy, SkillOutlineNotes, MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
 from domain.presentations.visual_data import read_visual
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 
@@ -48,6 +48,20 @@ class MaterialSummaryAgent:
         self._timeout_seconds = timeout_seconds
         self._final_call_timeout = min(60, timeout_seconds)
         self._batch_concurrency = batch_concurrency
+
+    @log_operation("agent.skill_outline")
+    async def prepare_skill_outline(self, question: str, instructions: str) -> SkillOutlineCopy:
+        """一次生成普通技能首稿的标题、分页与正文。引用编号由宿主分配。"""
+        prompt = ("根据用户要求和领域技能写可直接展示的中文大纲。只返回 JSON，"
+                  '格式为 {"title":"主题","slides":[{"title":"本页主题","bullets":["具体要点"]}]}。'
+                  "普通首稿写2至4页，每页1至3条一句话要点，全稿最多8条建议要点，优先满足用户明确的结构要求。"
+                  "把示例行程或建议标明为建议。省略技能推广、安装和接口操作。"
+                  "不声称已查询实时价格、库存或完成外部操作。")
+        model = self._chat.with_structured_output(SkillOutlineCopy, method="json_mode")
+        async with asyncio.timeout(self._final_call_timeout):
+            response = await model.ainvoke([("system", prompt), ("human", json.dumps(
+                {"本轮要求": question, "技能说明": instructions}, ensure_ascii=False))])
+        return SkillOutlineCopy.model_validate(response)
 
     @log_operation("agent.skill_outline_notes")
     async def prepare_skill_notes(self, question: str, instructions: str) -> list[str]:

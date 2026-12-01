@@ -13,10 +13,13 @@ outline_preview: ContextVar[Callable[[PresentationOutline, list[MaterialInputPoi
 )
 
 
-def publish_outline_preview(points: list[MaterialInputPoint]) -> None:
-    """每份预览最多使用八条要点，订阅者在当前请求的 SSE 连接上发送。"""
+def publish_outline_preview(points: list[MaterialInputPoint], *, prepared: PresentationOutline | None = None) -> None:
+    """已分页的首稿直接发送，提炼中的临时预览最多使用八条要点，订阅者在当前请求的 SSE 连接上发送。"""
     publish = outline_preview.get()
     if publish is not None and points:
+        if prepared is not None:
+            publish(prepared, points)
+            return
         selected = points[:8]
         outline = draft_from_material_points(selected).outline
         if outline is not None:

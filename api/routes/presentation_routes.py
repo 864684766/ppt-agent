@@ -2,7 +2,9 @@
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated
+from models.outlines.presentation_outline import OutlineSlide
+from fastapi import Body, APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
 
@@ -97,20 +99,35 @@ async def message_intent(artifact_id: UUID, body: ChatRequest):
 async def revise(artifact_id: UUID, request: Request):
     source = _file(artifact_id)
     body = await read_production_submission(request)
+    async def operation(agent):
+        agent.reference = body.reference
+        return await agent.revise(source, body.instruction)
+    return _submit_revision(request, artifact_id, operation)
+
+
+def _submit_revision(request, artifact_id, operation):
+    added = []
     async def run(folder, progress, ask):
-        async with production_agent(folder,progress,ask) as agent:
-            agent.reference = body.reference
-            return await agent.revise(source,body.instruction)
-    return request.app.state.production_jobs.submit(run,parent=artifact_id)
+        async with production_agent(folder, progress, ask) as agent:
+            result = await operation(agent)
+            added.extend(agent.appended_slides)
+            return result
+    return request.app.state.production_jobs.submit(run, parent=artifact_id, appended_slides=added)
 
 
 @router.post("/{artifact_id}/pages", response_model=ProductionTask, status_code=202)
 async def append_page(artifact_id: UUID, body: AppendPageRequest, request: Request):
     source = _file(artifact_id)
-    async def run(folder, progress, ask):
-        async with production_agent(folder,progress,ask) as agent:
-            return await agent.append(source,body.title,body.body)
-    return request.app.state.production_jobs.submit(run,parent=artifact_id)
+    return _submit_revision(request, artifact_id, lambda agent: agent.append(source, body.title, body.body))
+
+
+@router.post("/{artifact_id}/outline-pages", response_model=ProductionTask, status_code=202)
+async def append_outline_pages(artifact_id: UUID, request: Request,
+        slides: Annotated[list[OutlineSlide], Body(min_length=1, max_length=50, description="按大纲顺序同步的新增正文页。")]):
+    source = _file(artifact_id)
+    if any(slide.role != "content" for slide in slides):
+        raise HTTPException(422, detail={"message": "仅支持追加正文页。"})
+    return _submit_revision(request, artifact_id, lambda agent: agent.append_outline_pages(source, slides))
 
 
 @router.get("/{artifact_id}/download")

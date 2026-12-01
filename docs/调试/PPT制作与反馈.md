@@ -86,3 +86,7 @@ OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号�
 共享输入框以发送时的页签路由。预览页修改成品；对话和大纲页默认完善大纲。已有成品时通过 POST /ppt-agent/v1/presentations/{artifact_id}/message-intent 提交 message，由需求分析模型识别具体成品页编辑，再提交反馈或大纲请求。等待制作确认时优先提交 answer。
 
 追加多页时，按反馈中的主题逐页准备正文或统计图，收齐后一次导出。明确指定新增总页数时先核对意图计划，再核验成品总页数。使用原四页日本旅行文稿验收时，第4页为介绍、第5页为城市指数图、第6页保留结束页。
+
+已有成品时，大纲新增正文通过 POST /ppt-agent/v1/presentations/{artifact_id}/outline-pages 提交非空 OutlineSlide JSON 数组。响应为 202。订阅任务 events，完成态携带 artifact_id 和 appended_slides。成品反馈追加的页面也通过该字段同步到大纲。可核对正文、引用及图表数据。制作失败可重试，大纲编辑保留。
+
+成品反馈示例「第5页用弧线模拟波纹」。导出后该页底缘有四条可编辑曲线。支持扩散弧线 ripple、平行波浪 wave。

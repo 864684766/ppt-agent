@@ -268,4 +268,7 @@ nav a{display:inline-block;margin:5px 18px 5px 0}h3{margin-top:30px}code{overflo
 <p>整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。</p>
 <p>OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。</p>
 <p>制作内部 RevisionIntent.append_pages 为有序 PlannedAppendPage 数组，默认为空。每项 title 为必填主题，lines 为最多四条放映短句，默认空数组，visual_kind 为可空统计图或其他展示类型。</p>
+<p>技能普通首稿内部结构 SkillOutlineCopy 含 title 和 slides（1 至 50 页）。SkillSlideCopy 含 title 与非空 bullets 短句数组。引用由工作流赋号，结果复用原有 summary_inputs、summary 和 outline 字段。</p>
+<p>制作任务 HTTP 和 SSE 的 appended_slides 为 OutlineSlide 数组，默认空，仅成功发布新增页时携带有序内容。制作生成的要点使用 presentation: 前缀作为工作区标识。</p>
+<p>RevisionIntent 和 ObjectEdit 的 decoration 为可空 ripple 或 wave，默认空。装饰操作绑定 page，允许 color 表示线条颜色。</p>
 </body></html>

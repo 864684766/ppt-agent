@@ -52,16 +52,16 @@ class ProductionJobs:
             raise HTTPException(404, detail={"message": "找不到该制作任务。"})
         return self.tasks[task_id]
 
-    def submit(self, operation, parent=None):
+    def submit(self, operation, parent=None, *, appended_slides=None):
         task = ProductionTask(task_id=uuid4(), status="running", message="已接收", parent_id=parent)
         self.tasks[task.task_id] = task
-        worker = asyncio.create_task(self._run(task, operation))
+        worker = asyncio.create_task(self._run(task, operation, appended_slides))
         self.workers[task.task_id] = worker
         worker.add_done_callback(lambda _: self.workers.pop(task.task_id, None))
         return task
 
     @log_operation("presentation.job")
-    async def _run(self, task, operation):
+    async def _run(self, task, operation, appended_slides):
         def progress(message):
             if task.status == "cancelled":
                 raise asyncio.CancelledError
@@ -90,6 +90,7 @@ class ProductionJobs:
                 progress("保存新版本")
                 artifact = uuid4()
                 os.replace(path, self.directory / f"{artifact}.pptx")
+                task.appended_slides = list(appended_slides or [])
                 task.artifact_id, task.slide_count = artifact, count
                 task.status, task.message = "completed", "已生成并检查新版本。"
         except asyncio.CancelledError:

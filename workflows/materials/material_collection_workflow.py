@@ -20,9 +20,10 @@ from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeo
 from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from domain.materials.material_outline_draft import draft_from_material_points
+from domain.presentations.visual_data import visual_kind
 from domain.materials.weekly_plan import explicit_schedule_kind
-from models.outlines.presentation_outline import PresentationOutline
-from models.materials.material_summary import MaterialMergedPoint, MaterialSummary
+from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
+from models.materials.material_summary import MaterialMergedPoint, MaterialReference, MaterialSummary
 from domain.materials.material_summary_inputs import file_summary_points, web_summary_points
 from domain.web.provided_web_addresses import provided_web_candidates
 from models.interaction.user_question import UserQuestion
@@ -58,7 +59,7 @@ class MaterialCollectionWorkflow:
         graph = StateGraph(MaterialCollectionState)
         graph.add_node("analyze", self._analyze)
         graph.add_node("skill", self._collect_skill)
-        graph.add_conditional_edges("skill", lambda state: END if state["status"] == "interrupted" else "summarize")
+        graph.add_conditional_edges("skill", self._route_after_skill)
         graph.add_node("parallel", self._collect_parallel)
         graph.add_node("web", self._collect_web)
         graph.add_node("file", self._extract_file)
@@ -198,6 +199,34 @@ class MaterialCollectionWorkflow:
             return "web"
         return "summarize"
 
+    @staticmethod
+    def _route_after_skill(state: MaterialCollectionState) -> str:
+        if state["status"] == "interrupted":
+            return END
+        return "finalize" if state["outline"] else "summarize"
+
+    async def _skill_first_outline(self, question: str, instructions: str, skill_id: str) -> dict:
+        """将同一份分页文案映射到前端大纲、汇总和可续接的来源编号。"""
+        copy = await self._summary.prepare_skill_outline(question, instructions)
+        slides = []
+        inputs = []
+        merged = []
+        for page in copy.slides:
+            bullets = []
+            for content in page.bullets:
+                point_id = f"skill:{skill_id}:{len(inputs) + 1}"
+                inputs.append(MaterialInputPoint(point_id=point_id, content=content,
+                    references=[MaterialReference(kind="skill", source_id=skill_id)]))
+                bullets.append(OutlineBullet(content=content, point_ids=[point_id]))
+                merged.append(MaterialMergedPoint(content=content, point_ids=[point_id]))
+            slides.append(OutlineSlide(role="content", title=page.title, bullets=bullets))
+        outline = PresentationOutline(title=copy.title, slides=slides)
+        publish_outline_preview(inputs, prepared=outline)
+        serialized = [p.model_dump() for p in inputs]
+        logger.info("event=skill_outline_ready slides=%d points=%d", len(slides), len(inputs))
+        return {"skill_inputs": serialized, "summary_inputs": serialized, "outline": outline.model_dump(),
+                "summary": MaterialSummary(points=merged, issues=[]).model_dump(exclude={"outline"})}
+
     async def _collect_skill(self, state: MaterialCollectionState) -> dict:
         """按已校验的目录编号读取技能，生成带来源的本轮要点。读取或模型失败时保留上轮资料。"""
         notify_progress("skill")
@@ -207,6 +236,10 @@ class MaterialCollectionWorkflow:
             if self._read_skill is None:
                 raise ValueError("缺少技能读取工具。")
             skill = await self._read_skill.ainvoke({"skill_id": skill_id})
+            kind = plan.get("schedule_kind") or explicit_schedule_kind(state["question"])
+            first_turn = not (state["prior_inputs"] or state["prior_outline"] or state["prior_topic"])
+            if first_turn and kind == "none" and not visual_kind(state["question"]):
+                return await self._skill_first_outline(self._turn_question(state), skill["content"], skill_id)
             notes = await self._summary.prepare_skill_notes(self._turn_question(state), skill["content"])
             inputs = [{"point_id": f"skill:{skill_id}:{i}", "content": note,
                        "references": [{"kind": "skill", "source_id": skill_id, "block_ids": []}]}

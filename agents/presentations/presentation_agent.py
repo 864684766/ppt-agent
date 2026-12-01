@@ -1,4 +1,6 @@
 """单次制作任务的 LangChain Agent，外层注入模型、视觉读取和用户澄清回调。"""
+from uuid import uuid4
+from models.outlines.presentation_outline import OutlineBullet, OutlineSlide
 import asyncio
 import json
 import re
@@ -18,7 +20,7 @@ from agents.presentations.revision_pages import page_typography_request, referen
 from integrations.presentations.slide_copy import bookend_pages, extract_highlights
 from integrations.templates.local_template_inspector import LocalTemplateInspector
 from tools.templates.inspect_template_tool import create_inspect_template_tool
-from models.presentations.production_task import LayoutChoice, ProjectionCopy, ProductionSubmission
+from models.presentations.production_task import ObjectEdit, LayoutChoice, ProjectionCopy, ProductionSubmission
 
 
 class PresentationAgent:
@@ -29,6 +31,7 @@ class PresentationAgent:
         self.folder, self.model = folder, model
         self.progress, self._ask, self.vision = progress, ask, vision
         self.reference = ""
+        self.appended_slides: list[OutlineSlide] = []
 
     async def ask(self, question):
         """在当前任务内保留新答复的附件资料，操作意图只取用户的文字。"""
@@ -216,12 +219,25 @@ class PresentationAgent:
                             planned=True, lines=item.lines)
                     prepared.append((title, "\n".join(item.lines), visual, sources))
                 path = await self.renderer.append_pages(source, self.folder, len(pages), prepared)
+                self._record_added_pages(prepared)
                 return await self.check(path, len(pages) + len(prepared))
             if intent.action == "append" and intent.visual_kind:
                 return await self._visual_page(source, structure["slides"], None, intent.visual_kind, visual_request, intent.title)
             if intent.action == "append":
                 return await self.append(source, intent.title, intent.body)
             if intent.action == "edit":
+                if intent.decoration:
+                    targets = referenced_pages(pages, visual_request) or intent.pages
+                    if not targets and re.search(r"全篇|全稿|整份|每[一张]*页|所有页", visual_request):
+                        targets = list(range(1, len(pages) + 1))
+                    if targets and all(1 <= n <= len(pages) for n in targets):
+                        self.progress("绘制页面装饰曲线")
+                        edits = [ObjectEdit(page=n, decoration=intent.decoration) for n in dict.fromkeys(targets)]
+                        path = await self.renderer.edit(source, self.folder, edits)
+                        return await self.check(path, len(pages))
+                    question = f"希望在哪一页添加曲线装饰（1 至 {len(pages)}），还是应用到全篇？"
+                    history.append({"问题": question, "回答": await self.ask(question)})
+                    continue
                 if intent.visual_kind:
                     if len(intent.pages) == 1 and 1 <= intent.pages[0] <= len(pages):
                         return await self._visual_page(source, structure["slides"], intent.pages[0], intent.visual_kind, visual_request)
@@ -238,6 +254,7 @@ class PresentationAgent:
         self.progress("使用 ppt-master 生成页面展示对象")
         if page is None:
             path = await self.renderer.append(source,self.folder,len(pages),title,"",visual, sources=sources)
+            self._record_added_pages([(title, "", visual, sources)])
             return await self.check(path,len(pages)+1)
         path = await self.renderer.replace_visual(source,self.folder,page,title,visual, sources=sources)
         return await self.check(path,len(pages))
@@ -324,8 +341,39 @@ class PresentationAgent:
             question = question or "请说明要修改的页码、对象及样式。"
             data["澄清记录"].append({"问题": question, "回答": await self._confirmation(instruction, question, describe(structure["slides"]))})
 
+    def _record_added_pages(self, prepared):
+        """从实际交给渲染器的文案与图表构造同一份大纲增量。"""
+        for title, body, visual, _ in prepared:
+            lines = [s.strip() for s in re.split(r"[；;\n]+", body) if s.strip()]
+            if visual and not lines:
+                data = visual.data
+                if visual.kind in ("list", "numbered"):
+                    lines = data["items"]
+                elif visual.kind == "table":
+                    lines = [" | ".join(map(str, row)) for row in [data["columns"], *data["rows"]]]
+                elif data.get("categories") and data.get("series"):
+                    for series in data["series"]:
+                        if not isinstance(series, dict) or not isinstance(series.get("values"), list):
+                            continue
+                        lines.extend(f"{category}：{value}" for category, value in
+                                     zip(data["categories"], series.get("values", [])))
+            bullets = [OutlineBullet(content=line, point_ids=[f"presentation:{uuid4().hex}"])
+                       for line in lines or [title]]
+            self.appended_slides.append(OutlineSlide(role="content", title=title, bullets=bullets, visual=visual))
+
+    async def append_outline_pages(self, source, slides):
+        """用已确认的大纲节点追加到当前成品，保留原始引用与结构化图表。"""
+        structure = await self.inspect(source)
+        count = len(structure["slides"])
+        prepared = [(s.title, "\n".join(b.content for b in s.bullets), s.visual, []) for s in slides]
+        self.progress("将大纲新增页同步到演示文稿")
+        path = await self.renderer.append_pages(source, self.folder, count, prepared)
+        self.appended_slides.extend(slides)
+        return await self.check(path, count + len(slides))
+
     async def append(self, source, title, body):
         structure = await self.inspect(source)
         self.progress("追加可编辑页面")
         path = await self.renderer.append(source, self.folder, len(structure["slides"]), title, body)
+        self._record_added_pages([(title, body, None, [])])
         return await self.check(path,len(structure["slides"])+1)

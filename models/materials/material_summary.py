@@ -1,6 +1,6 @@
 """跨网页和文件的内部汇总契约；编号均只在调用方本次输入中有效。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 from models.outlines.presentation_outline import PresentationOutline
 
@@ -84,3 +84,12 @@ class MaterialOutlineDraft(MaterialSummaryContent):
 class SkillOutlineNotes(BaseModel):
     """按领域技能准备的简明中文内容，由汇总 Agent 生成并用于编排幻灯片。"""
     notes: list[str] = Field(min_length=1, max_length=8, description="1 至 8 条与用户主题直接相关的中文展示要点。")
+
+class SkillSlideCopy(BaseModel):
+    title: str = Field(pattern=r"\S", description="概括本页内容的中文标题。")
+    bullets: list[Annotated[str, Field(pattern=r"\S")]] = Field(min_length=1, description="独立的展示要点，建议每页一至四条。")
+
+
+class SkillOutlineCopy(BaseModel):
+    title: str = Field(pattern=r"\S", description="面向用户的整份大纲标题。")
+    slides: list[SkillSlideCopy] = Field(min_length=1, max_length=50, description="按展示顺序排列的正文页，最多50页。")

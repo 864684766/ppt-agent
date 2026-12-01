@@ -1,4 +1,5 @@
 """制作、用户反馈及产物版本的公开契约。"""
+from models.outlines.presentation_outline import OutlineSlide
 from models.presentations.slide_visual import VisualKind
 from typing import Literal
 from uuid import UUID
@@ -10,6 +11,7 @@ class ProductionTask(BaseModel):
     status: Literal["running", "awaiting_user", "completed", "failed", "cancelled"] = Field(description="当前任务状态。")
     message: str = Field(description="安全进度、询问或失败原因。")
     artifact_id: UUID | None = Field(default=None, description="完成后可下载或预览的独立文件编号。")
+    appended_slides: list[OutlineSlide] = Field(default_factory=list, description="成功追加到当前成品的有序正文页，供大纲同步。其他状态为空。")
     parent_id: UUID | None = Field(default=None, description="反馈操作使用的原版本编号，首次生成为空。")
     slide_count: int | None = Field(default=None, description="成功生成的实际页数。")
 
@@ -29,6 +31,7 @@ class LayoutChoice(BaseModel):
 
 
 class ObjectEdit(BaseModel):
+    decoration: Literal["ripple", "wave"] | None = Field(default=None, description="新增页面装饰曲线。ripple 为成组扩散弧线，wave 为平行起伏波浪。操作绑定页码，无需对象编号。")
     page: int = Field(ge=1, description="成品中的实际页码，从1起。")
     shape_id: int | None = Field(default=None, description="该页对象编号。修改页背景时留空。")
     text: str | None = Field(default=None, max_length=4000, description="替换文本，空串表示清空。")
@@ -39,6 +42,13 @@ class ObjectEdit(BaseModel):
     y: float | None = Field(default=None, ge=0, description="顶层对象距页面顶边的英寸数。")
     width: float | None = Field(default=None, gt=0, description="新宽度，英寸。")
     height: float | None = Field(default=None, gt=0, description="新高度，英寸。")
+
+
+    @model_validator(mode="after")
+    def validate_decoration(self):
+        if self.decoration and self.model_dump(exclude_none=True).keys() - {"page", "decoration", "color"}:
+            raise ValueError("装饰操作仅接受页码、效果和可选线条颜色。")
+        return self
 
 
 class FeedbackPlan(BaseModel):
@@ -65,6 +75,7 @@ class RevisionIntent(BaseModel):
     action: Literal["append", "edit", "clarify"] = Field(description="新增一页、修改已有页面或询问用户。")
     visual_kind: VisualKind | None = Field(default=None, description="新增或替换整页展现形式时选择列表、表格或技能图表类型，否则为空。")
     pages: list[int] = Field(default_factory=list, description="编辑涉及的真实页码，从1起；整份或无法定位时为空。")
+    decoration: Literal["ripple", "wave"] | None = Field(default=None, description="单纯添加扩散波纹或起伏波浪装饰的编辑意图，页码填 pages。")
     template_typography: bool = Field(default=False, description="指定页面或整份演示文稿采用当前模板风格统一文字格式，且无改写文案、指定样式值或其他操作。")
     layout_only: bool = Field(default=False, description="只要求优化排版、分隔标题正文且无指定颜色、文字或坐标时为真。")
     title: str = Field(default="", max_length=200, description="新增页标题，append 时必填。")

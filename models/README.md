@@ -286,3 +286,9 @@ MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折�
 WorkspaceIntent 是工作区消息意图接口的输出，由 RequestAnalysisAgent 创建，前端按 target 分派消息。
 
 制作内部契约 RevisionIntent.append_pages 由需求分析模型生成，PresentationAgent 按顺序消费。PlannedAppendPage 包含 title、lines 和 visual_kind。
+
+SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出。汇总 Agent 生成主题、页标题和要点，资料工作流分配引用并组装公开大纲。
+
+ProductionTask.appended_slides 由制作任务发布时填入，供工作区同步新增正文及其图表。
+
+RevisionIntent.decoration 指定页面装饰样式，ObjectEdit.decoration 是传给 ppt-master SVG 编辑器的对应操作，可指定线条颜色。

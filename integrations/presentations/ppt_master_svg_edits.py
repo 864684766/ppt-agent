@@ -4,11 +4,29 @@ from lxml import etree
 SVG = "{http://www.w3.org/2000/svg}"
 
 
+def _add_curves(root, width, height, effect, color):
+    """在页面底缘绘制开放贝塞尔曲线，交给技能导出为可编辑自由曲线。"""
+    for index in range(4):
+        if effect == "ripple":
+            x = width * (.56 - index * .075)
+            y = height * (.95 - index * .035)
+            path = f"M {x} {height*.985} C {x+width*.10} {y} {width*.78} {y-height*.04} {width*.97} {y}"
+        else:
+            y = height * (.90 + index * .022)
+            path = f"M {width*.03} {y} C {width*.32} {y-height*.09} {width*.64} {y+height*.07} {width*.97} {y-height*.025}"
+        etree.SubElement(root, SVG+"path", id=f"revision-{effect}-{index+1}",
+                         d=path, fill="none", stroke=color or "#6497AB",
+                         attrib={"stroke-width": str(round(height*.003, 2))})
+
+
 def update_svg(path, edits):
     tree = etree.parse(path, etree.XMLParser(resolve_entities=False, no_network=True))
     root = tree.getroot()
     _, _, width, height = map(float, root.get("viewBox").split())
     for edit in edits:
+        if edit.decoration:
+            _add_curves(root, width, height, edit.decoration, edit.color)
+            continue
         if edit.shape_id is None:
             if not edit.color or edit.model_dump(exclude_none=True).keys() - {"color","page"}:
                 raise ValueError("背景需指定单一颜色")

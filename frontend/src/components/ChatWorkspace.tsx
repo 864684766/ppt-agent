@@ -9,7 +9,7 @@ import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
 import { ProcessCard } from './ProcessCard'
 import { buildIssues } from '../lib/buildIssues'
-import { mergeOutline } from '../lib/mergeOutline'
+import { insertAddedPages, mergeOutline } from '../lib/mergeOutline'
 
 type RequestInput = { message: string; file: File | null; templateKey: string | null; previousTaskId: string | null }
 type Turn = { id: number; input: RequestInput; progress: string[]; thinking: string[]; result: ChatResult | null; error: string; running: boolean }
@@ -32,6 +32,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
       }
     }
     setOutline(next)
+    if (outline && next.slides.length > outline.slides.length) syncNewPages(outline, next)
   }
   const [draft, setDraft] = useState(false)
   const [notice, setNotice] = useState('')
@@ -55,6 +56,19 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     const version = {...snapshot, id}
     setArtifact(version)
     setView('preview')
+  }
+  function syncNewPages(previous: Outline, next: Outline) {
+    if (!artifact) return
+    // 同步尚未写入成品的所有新增页，包括上一次同步失败的节点。
+    const known = new Set(artifact.outline.slides.flatMap(s => s.bullets.flatMap(b => b.point_ids)))
+    const prior = new Set(previous.slides)
+    const added = next.slides.filter(s => s.role === 'content' && s.bullets.length &&
+      (!prior.has(s) || s.bullets.every(b => b.point_ids.every(id => !known.has(id)))))
+    if (!added.length) return
+    void production.start(artifact.id + '/outline-pages', added, (id, result) => {
+      const synced = insertAddedPages(artifact.outline, result.appended_slides.length === added.length ? added : result.appended_slides)
+      setArtifact({...artifact, id, outline: JSON.stringify(synced) === JSON.stringify(next) ? next : synced})
+    })
   }
   function build() {
     if (!outline || !template || issues.length || busy || building) return
@@ -94,8 +108,12 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
         setRoutingError('成品修改要求最多 2000 字，请缩短消息后再发送。')
         return
       }
-      await production.start(artifact.id + '/feedback', feedbackBody(message, file), id => {
-        publish(id, artifact)
+      await production.start(artifact.id + '/feedback', feedbackBody(message, file), (id, result) => {
+        const snapshot = insertAddedPages(artifact.outline, result.appended_slides)
+        if (result.appended_slides.length) {
+          setOutline(current => current === artifact.outline ? snapshot : insertAddedPages(current ?? artifact.outline, result.appended_slides))
+        }
+        publish(id, {...artifact, outline: snapshot})
       }, () => {
         setText(current => current.trim() === message ? '' : current)
         setFile(current => current === file ? null : current)
@@ -139,10 +157,11 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
               // 编排可以反复引用同一来源。后端追加时最后一页是新计划，保留手工编辑的旧页。
               const pages = result.outline.slides
               nextOutline = previousOutline && pages.length > 1
-                ? { ...previousOutline, slides: [...previousOutline.slides, pages[pages.length - 1]] }
+                ? insertAddedPages(previousOutline, [pages[pages.length - 1]])
                 : result.outline
             } else nextOutline = mergeOutline(previousOutline, result.outline, deletedPoints.current)
             setOutline(nextOutline)
+            if (previousOutline && nextOutline.slides.length > previousOutline.slides.length) syncNewPages(previousOutline, nextOutline)
             setDraft(Boolean(result.outline_error))
             if (result.status === 'completed') setView('outline')
           } else if (result.status === 'awaiting_user') setView('chat')

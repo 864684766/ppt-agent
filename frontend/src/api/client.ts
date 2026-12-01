@@ -77,7 +77,7 @@ export async function fetchPreview(id: string, signal: AbortSignal) {
 }
 export type ProductionTask = {
   task_id: string; status: 'running' | 'awaiting_user' | 'completed' | 'failed' | 'cancelled'
-  message: string; artifact_id: string | null; parent_id: string | null; slide_count: number | null
+  appended_slides: Outline['slides']; message: string; artifact_id: string | null; parent_id: string | null; slide_count: number | null
 }
 
 export function feedbackBody(instruction: string, file: File | null) {

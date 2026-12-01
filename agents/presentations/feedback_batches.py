@@ -24,7 +24,7 @@ async def plan_feedback_batches(decide, progress, pages, request, selected=None,
         pending.extend(targets[i:i + 24] for i in range(0, len(targets), 24))
     edits = []
     prompt = ("结合总页数、用户要求和澄清记录，只输出本批涉及的修改。page 是原始页码，shape_id 是对象 id，"
-              "背景只填 color。位置尺寸单位英寸，字号单位磅。不涉及本批时返回空 edits。"
+              "修改背景色只填 color。用户需要新增曲线装饰时，在包含页面背景的批次返回 {page,decoration:'ripple'} 表示扩散弧线，或 wave 表示平行波浪线；允许 color 指定线条色。无需选择或修改已有文字对象。位置尺寸单位英寸，字号单位磅。不涉及本批时返回空 edits。"
               "确实需要用户澄清时填 question。一个对象的属性尽量合并。")
     attempt = 0
     while pending:

@@ -12,7 +12,7 @@ export function useProduction() {
   const active = useRef(false)
   const id = useRef<string | null>(null)
   const lastRequest = useRef<{path: string; body: unknown} | null>(null)
-  const versionReady = useRef<((id: string) => void) | null>(null)
+  const versionReady = useRef<((id: string, task: ProductionTask) => void) | null>(null)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -30,7 +30,7 @@ export function useProduction() {
     id.current = null
     active.current = false
     setBusy(false)
-    if (current.status === 'completed' && current.artifact_id) versionReady.current?.(current.artifact_id)
+    if (current.status === 'completed' && current.artifact_id) versionReady.current?.(current.artifact_id, current)
   }
 
   function subscribe(taskId: string) {
@@ -58,7 +58,7 @@ export function useProduction() {
   function report(e: unknown) {
     if (mounted.current) setError(e instanceof Error ? e.message : '制作请求失败。')
   }
-  async function start(path: string, body: unknown, ready: (id: string) => void, accepted?: () => void) {
+  async function start(path: string, body: unknown, ready: (id: string, task: ProductionTask) => void, accepted?: () => void) {
     if (active.current) return
     lastRequest.current = {path, body}
     active.current = true

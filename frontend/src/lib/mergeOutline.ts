@@ -9,5 +9,16 @@ export function mergeOutline(previous: Outline | null, incoming: Outline, remove
     for (const bullet of bullets) for (const id of bullet.point_ids) seen.add(id)
     return bullets.length ? [{ ...slide, bullets, visual: bullets.length === slide.bullets.length ? slide.visual : null }] : []
   })
-  return { ...previous, slides: [...previous.slides, ...slides] }
+  return insertAddedPages(previous, slides)
+}
+
+/** 正文统一插在结束页之前，同一成品任务的重复完成通知按要点编号去重。 */
+export function insertAddedPages(base: Outline, pages: Outline['slides']): Outline {
+  const closing = base.slides.findIndex(s => s.role === 'closing')
+  const seen = new Set(base.slides.map(s => JSON.stringify(s)))
+  const additions = pages.filter(s => !seen.has(JSON.stringify(s)))
+  if (!additions.length) return base
+  const slides = [...base.slides]
+  slides.splice(closing < 0 ? slides.length : closing, 0, ...additions)
+  return {...base, slides}
 }

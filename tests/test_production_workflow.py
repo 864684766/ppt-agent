@@ -121,6 +121,7 @@ async def test_preview_append_then_edit_current_file(tmp_path):
     agent = PresentationAgent(tmp_path, model, lambda _: None, AsyncMock(return_value="是，增加一页"), request_analysis=analysis, renderer=PptMasterRenderer(Path(__file__).resolve().parents[1] / "skills"))
     added, count = await agent.revise(source, "补充每周复盘")
     assert count == 2 and "增加一页" in str(invoke.await_args)
+    assert [(s.title, [b.content for b in s.bullets]) for s in agent.appended_slides] == [("每周复盘", ["记录完成情况"])]
     title = next(s for s in Presentation(added).slides[1].shapes if s.has_text_frame and s.text == "每周复盘")
     agent.decide = AsyncMock(return_value=FeedbackPlan(edits=[ObjectEdit(page=2, shape_id=title.shape_id, text="执行回顾")]))
     edited, count = await agent.revise(added, "把最后一页标题改成执行回顾")
