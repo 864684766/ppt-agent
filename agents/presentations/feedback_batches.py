@@ -7,7 +7,7 @@ from collections import deque
 
 from diagnostics.model_length_usage import length_usage
 
-from openai import LengthFinishReasonError
+from openai import APITimeoutError, LengthFinishReasonError
 
 from models.presentations.production_task import FeedbackPlan
 
@@ -15,7 +15,7 @@ from models.presentations.production_task import FeedbackPlan
 logger = logging.getLogger(__name__)
 
 
-async def plan_feedback_batches(decide, progress, pages, request, selected=None):
+async def plan_feedback_batches(decide, progress, pages, request, selected=None, *, timeout_seconds=60, ask_retry=None):
     """返回完整操作列表及待澄清问题。超长批次二分，最小批仍超长则交由用户补充。"""
     pending = deque()
     for number in dict.fromkeys(selected or range(1, len(pages) + 1)):
@@ -36,8 +36,25 @@ async def plan_feedback_batches(decide, progress, pages, request, selected=None)
         logger.info("event=revision_batch_start batch=%d pages=%d-%d targets=%d payload_chars=%d",
                     attempt, batch[0][0], batch[-1][0], len(batch), len(json.dumps(payload, ensure_ascii=False)))
         try:
-            async with asyncio.timeout(40):
-                plan = await decide(FeedbackPlan, prompt, payload)
+            while True:
+                try:
+                    async with asyncio.timeout(timeout_seconds):
+                        plan = await decide(FeedbackPlan, prompt, payload)
+                    break
+                except (TimeoutError, APITimeoutError) as error:
+                    page = batch[0][0]
+                    logger.warning("event=revision_batch_timeout batch=%d page=%d targets=%d limit_s=%s elapsed_ms=%.0f",
+                                   attempt, page, len(batch), timeout_seconds, (perf_counter() - started) * 1000)
+                    if ask_retry is None:
+                        raise
+                    answer = await ask_retry(
+                        f"第 {page} 页的模型请求超时，已保留前面批次。回复“重试”继续本批，或取消制作。")
+                    if not answer.strip():
+                        raise TimeoutError from error
+                    if answer.strip() not in {"重试", "继续", "再试一次"}:
+                        payload = {**payload, "本批补充要求": answer}
+                    progress(f"重试第 {page} 页的修改")
+                    started = perf_counter()
             logger.info("event=revision_batch_reply batch=%d edits=%d needs_answer=%s elapsed_ms=%.0f",
                         attempt, len(plan.edits), bool(plan.question), (perf_counter() - started) * 1000)
         except LengthFinishReasonError as error:

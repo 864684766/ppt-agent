@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowUp, FileText, Paperclip, Sparkles, Square, X } from 'lucide-react'
+import { FileText, Sparkles } from 'lucide-react'
 import { PresentationPreview } from './PresentationPreview'
 import { useProduction } from "../lib/useProduction"
 import { ProductionStatus } from "./ProductionStatus"
-import { streamChat } from '../api/client'
+import { feedbackBody, streamChat } from '../api/client'
 import type { ChatResult, Outline, Question, Template } from '../api/contracts'
-import { Button } from './ui/button'
+import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
 import { ProcessCard } from './ProcessCard'
 import { buildIssues } from '../lib/buildIssues'
@@ -28,7 +28,6 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [previousTaskId, setPreviousTaskId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const nextId = useRef(0)
   useEffect(() => () => controller.current?.abort(), [])
@@ -37,11 +36,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [artifact, setArtifact] = useState<{id: string; outline: Outline; template: string | null} | null>(null)
   const production = useProduction()
   const building = production.busy
-  const [previewText, setPreviewText] = useState('')
   const inPreview = view === 'preview'
-  const messageText = inPreview ? previewText : text
-  const changeText = inPreview ? setPreviewText : setText
-  const answering = inPreview && production.task?.status === 'awaiting_user'
+  const answering = production.task?.status === 'awaiting_user'
   const template = selected?.object_key ?? null
   const issues = outline ? buildIssues(outline, template) : []
   function publish(id: string, snapshot: NonNullable<typeof artifact>) {
@@ -55,17 +51,22 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   }
   async function send(event: FormEvent) {
     event.preventDefault()
-    const message = messageText.trim()
+    const message = text.trim()
     if (!message || busy) return
     if (answering) {
-      if (await production.command('answer', message)) setPreviewText('')
+      if (await production.command('answer', message, file)) {
+        setText(current => current.trim() === message ? '' : current)
+        setFile(current => current === file ? null : current)
+      }
       return
     }
     if (building) return
     if (inPreview && artifact) {
-      setPreviewText('')
-      await production.start(artifact.id + '/feedback', {instruction: message}, id => {
+      await production.start(artifact.id + '/feedback', feedbackBody(message, file), id => {
         publish(id, artifact)
+      }, () => {
+        setText(current => current.trim() === message ? '' : current)
+        setFile(current => current === file ? null : current)
       })
       return
     }
@@ -126,9 +127,12 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} incomplete={Boolean(turn.error) || (turn.result?.status === 'interrupted' && !turn.result.outline)} />
         {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
-    <ProductionStatus {...production} sharedComposer={inPreview} />
+    <ProductionStatus {...production}  />
     {view === 'outline' && outline && <OutlinePanel issues={issues} outline={outline} draft={draft} busy={busy || building} onBuild={build} notice={notice} onChange={setOutline} />}
     {artifact && <div hidden={view !== 'preview'} className="preview-container"><PresentationPreview key={artifact.id} id={artifact.id} title={artifact.outline.title} stale={artifact.outline !== outline || artifact.template !== template} rebuild={build} busy={busy || building} /></div>}
-    <div className="composer-wrap"><form className="composer" onSubmit={send}><textarea maxLength={inPreview ? 2000 : undefined} value={messageText} onChange={(event) => changeText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} placeholder={inPreview ? (answering ? "补充刚才的制作要求…" : "想怎样调整这份 PPT？例如，增加一页总结…") : "说说你的想法，或者继续补充资料…"} aria-label="输入消息" rows={2} />{!inPreview && file && <div className="file-list"><span><FileText size={13} />{file.name}<button type="button" aria-label={`移除 ${file.name}`} onClick={() => setFile(null)}><X size={13} /></button></span></div>}<div className="composer-actions"><div hidden={inPreview}><input ref={fileInput} type="file" accept=".txt,.md,.pdf,.doc,.docx,.xlsx,.pptx" hidden onChange={(event) => { setFile(event.target.files?.[0] ?? null); event.target.value = '' }} /><button type="button" className="tool-button" onClick={() => fileInput.current?.click()}><Paperclip size={16} /><span>添加附件（一个）</span></button></div>{busy ? <Button type="button" size="icon" aria-label="停止处理" onClick={() => controller.current?.abort()}><Square size={14} /></Button> : <Button type="submit" size="icon" aria-label="发送消息" disabled={!messageText.trim() || (building && !answering)}><ArrowUp size={17} /></Button>}</div></form><div className="composer-caption"><span>已选模板：{selected?.file_name ?? '未选择'}</span><span>内容由 AI 生成，请注意核实重要信息</span></div></div>
+    <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}
+      placeholder={answering ? '补充刚才的制作要求…' : inPreview ? '想怎样调整这份 PPT？' : '说说你的想法，或者继续补充资料…'}
+      maxLength={inPreview || answering ? 2000 : undefined} busy={busy} disabled={building && !answering}
+      onStop={() => controller.current?.abort()} templateName={selected?.file_name} />
   </main>
 }

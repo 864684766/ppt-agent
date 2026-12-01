@@ -18,6 +18,11 @@ class FeedbackRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=2000, pattern=r"\S", description="对当前版本的修改、追加页说明，或对制作 Agent 的补充回答。")
 
 
+class ProductionSubmission(FeedbackRequest):
+    """本次制作任务内部使用的消息，正文由上传解析器填写。"""
+    reference: str = Field(default="", description="本次附件解析出的参考文字，未上传时为空。")
+
+
 class LayoutChoice(BaseModel):
     references: list[int] = Field(description="按输入正文页顺序排列的模板实际页码，每张正文一项，同一参考页可重复使用。")
     visual_pages: list[int] = Field(default_factory=list, description="结构不足以区分时需要视觉核对的候选页码，通常为空。")

@@ -72,17 +72,17 @@ async def _parse_multipart(request: Request) -> ChatSubmission:
             raise FileUploadError("invalid_message", "请检查message、template_key和上一轮的previous_task_id。") from None
         if "file" not in form:
             return ChatSubmission(**parameters.model_dump())
-        upload = form["file"]
-        if not isinstance(upload, UploadFile):
-            raise FileUploadError("invalid_fields", "file必须为文件类型，不能是文本路径。")
-        name, file_format = validate_upload_metadata(file_name=upload.filename, content_type=upload.content_type)
-        content = await _read_attachment_bytes(upload, max_file_bytes=settings.upload_max_file_bytes)
-        # 退出open_chat_form前已把字节读到本请求的内存对象，
-        # 后续解析不再依赖已关闭的UploadFile临时句柄。
-        return ChatSubmission(
-            **parameters.model_dump(),
-            attachment=ChatAttachmentInput.model_validate({"file_name": name, "format": file_format, "content": content}),
-        )
+        attachment = await read_form_attachment(form["file"], max_file_bytes=settings.upload_max_file_bytes)
+        return ChatSubmission(**parameters.model_dump(), attachment=attachment)
+
+
+async def read_form_attachment(upload: object, *, max_file_bytes: int) -> ChatAttachmentInput:
+    """表单关闭前校验并读取单个参考文件，供对话和演示文稿反馈共用。"""
+    if not isinstance(upload, UploadFile):
+        raise FileUploadError("invalid_fields", "file必须为文件类型，不能是文本路径。")
+    name, file_format = validate_upload_metadata(file_name=upload.filename, content_type=upload.content_type)
+    content = await _read_attachment_bytes(upload, max_file_bytes=max_file_bytes)
+    return ChatAttachmentInput.model_validate({"file_name": name, "format": file_format, "content": content})
 
 
 async def _read_attachment_bytes(upload: UploadFile, *, max_file_bytes: int) -> bytes:

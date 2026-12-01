@@ -66,5 +66,11 @@ OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号�
 
 ## 制作确认与联网补充
 
-任务进入 awaiting_user 后前端暂停 GET 状态查询。向同一任务 POST /ppt-agent/v1/presentations/tasks/{task_id}/answer，例如提交 `{"instruction":"你来搜索对应数据然后填充"}`，成功响应 running 后自动恢复查询。等待期间也可取消。
+制作前端通过 GET /ppt-agent/v1/presentations/tasks/{task_id}/events 订阅 SSE，task 事件携带完整 ProductionTask，空闲 15 秒发送心跳。初次连接与重连立即收到当前快照。进入 awaiting_user 或终态后关闭订阅。向同一任务 POST /ppt-agent/v1/presentations/tasks/{task_id}/answer，例如提交 `{"instruction":"你来搜索对应数据然后填充"}`，成功响应 running 后自动重新订阅。等待期间也可取消。
 回复“你自己决定”允许模型选择标题、样式或统计口径。需查公开资料时复用配置的 search_web 和 fetch_webpage，每次确认最多查两轮，每轮最多读取三页。网页数据用于图表时将所用地址写入该页备注。检索失败或缺少所需数据时显示具体缺口。
+
+## 三个页签的共享输入框
+
+对话、大纲和预览共用一份输入草稿，可附一个 TXT、Markdown、PDF、Word、Excel 或 PPTX 参考文件。对话和大纲通过 /chat/stream 提交 message 和 file。预览修改当前成品时用 POST /ppt-agent/v1/presentations/{artifact_id}/feedback，制作等待确认时在任一页签用 POST /ppt-agent/v1/presentations/tasks/{task_id}/answer。两者均接受原 JSON instruction，带附件时使用 multipart/form-data，instruction 为非空文字，file 为单个文件。反馈返回 202，提交答复成功返回 200。验证失败时可替换附件后重新提交。
+
+大纲页可新增内容页和页内要点，手动要点使用 manual: 加 UUID 作为标识。制作反馈按 LLM_TIMEOUT_SECONDS 等待每批模型响应；超时后进入等待确认，回复重试只处理当前批。运行中的阶段变化通过 SSE 推送。

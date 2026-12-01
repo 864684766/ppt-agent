@@ -48,6 +48,7 @@ async def production_agent(folder, progress, ask):
         model = make_model(settings.get_model("outline"))
         analysis = RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
         yield PresentationAgent(folder, model, progress, ask, vision, request_analysis=analysis, search=search, fetch=fetch,
+                                feedback_timeout_seconds=settings.llm_timeout_seconds,
                                 renderer=PptMasterRenderer(PROJECT_ROOT / "skills"))
 
 

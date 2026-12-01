@@ -80,10 +80,23 @@ export type ProductionTask = {
   message: string; artifact_id: string | null; parent_id: string | null; slide_count: number | null
 }
 
+export function feedbackBody(instruction: string, file: File | null) {
+  if (!file) return {instruction}
+  const form = new FormData()
+  form.set('instruction', instruction)
+  form.set('file', file)
+  return form
+}
+
 export async function productionRequest(path: string, method: string, body?: unknown): Promise<ProductionTask> {
   const response = await fetch(base + '/presentations/' + path, {
-    method, headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body),
+    method, headers: body instanceof FormData ? undefined : {'Content-Type':'application/json'},
+    body: body instanceof FormData ? body : JSON.stringify(body),
   })
   if (!response.ok) throw await failure(response)
   return response.json()
+}
+
+export function productionEventSource(taskId: string) {
+  return new EventSource(base + '/presentations/tasks/' + encodeURIComponent(taskId) + '/events')
 }

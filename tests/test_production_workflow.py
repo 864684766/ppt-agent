@@ -178,3 +178,54 @@ def test_pie_requires_usable_supplied_values(data, expected):
     from domain.presentations.visual_data import read_visual
     result = read_visual("pie",data.splitlines(),"测试")
     assert (len(result.data["categories"]) if result else 0) == expected
+
+@pytest.mark.asyncio
+async def test_edit_timeout_retries_only_unfinished_page():
+    from agents.presentations.feedback_batches import plan_feedback_batches
+    from models.presentations.production_task import FeedbackPlan, ObjectEdit
+
+    calls = []
+    async def decide(schema, prompt, data):
+        page, obj = data["本批目标"][0]
+        calls.append(page)
+        if calls == [1, 2]:
+            raise TimeoutError
+        return FeedbackPlan(edits=[ObjectEdit(page=page, shape_id=obj["id"], color="#FFFFFF")])
+
+    answer = AsyncMock(return_value="重试")
+    edits, question = await plan_feedback_batches(decide, lambda _: None, [[], []], {}, ask_retry=answer)
+    assert calls == [1, 2, 2]
+    assert [edit.page for edit in edits] == [1, 2] and not question
+    answer.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_production_event_stream_answer_and_reconnect(tmp_path):
+    """订阅在确认时结束，重新连接可读到任务的最终快照。"""
+    import json
+    import httpx
+    from fastapi import FastAPI
+    from api.routes.presentation_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    jobs = app.state.production_jobs = ProductionJobs(tmp_path)
+    async def work(folder, progress, ask):
+        await ask("请确认标题")
+        path = folder / "file.pptx"
+        path.write_bytes(b"sample")
+        return path, 1
+
+    task = jobs.submit(work)
+    path = f"/presentations/tasks/{task.task_id}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def last_event():
+            response = await client.get(path + "/events")
+            assert response.headers["content-type"].startswith("text/event-stream")
+            return json.loads([line[6:] for line in response.text.splitlines() if line.startswith("data: ")][-1])
+
+        assert (await last_event())["status"] == "awaiting_user"
+        assert (await client.post(path + "/answer", json={"instruction": "确认"})).status_code == 200
+        completed = await last_event()
+        assert completed["status"] == "completed" and completed["artifact_id"]
+        assert await last_event() == completed
+        assert (await client.get(f"/presentations/tasks/{uuid4()}/events")).status_code == 404

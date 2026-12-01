@@ -9,7 +9,7 @@ class OutlineBullet(BaseModel):
     """一条待展示内容，引用本次资料汇总输入编号。"""
 
     content: str = Field(min_length=1, pattern=r"\S", description="根据提供资料整理的页面要点，不能编造。")
-    point_ids: list[Annotated[str, Field(pattern=r"\S")]] = Field(min_length=1, description="支持本要点的资料输入编号；必须来自本次汇总。")
+    point_ids: list[Annotated[str, Field(pattern=r"\S")]] = Field(min_length=1, description="自动生成的要点引用本次资料输入编号；手动新增要点使用 manual: 加唯一编号，表示用户撰写。")
 
 
 class OutlineSlide(BaseModel):

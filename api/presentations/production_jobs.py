@@ -2,6 +2,8 @@
 import asyncio
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
@@ -19,6 +21,30 @@ class ProductionJobs:
         self.tasks: dict[UUID, ProductionTask] = {}
         self.workers: dict[UUID, asyncio.Task] = {}
         self.answers: dict[UUID, asyncio.Future] = {}
+
+        self._listeners: dict[UUID, set[asyncio.Queue[ProductionTask]]] = {}
+
+    @asynccontextmanager
+    async def subscribe(self, task_id: UUID) -> AsyncIterator[asyncio.Queue[ProductionTask]]:
+        """订阅和首份快照在同一事件循环步骤完成；断开时只释放该订阅。"""
+        task = self.get(task_id)
+        queue: asyncio.Queue[ProductionTask] = asyncio.Queue(maxsize=32)
+        listeners = self._listeners.setdefault(task_id, set())
+        listeners.add(queue)
+        queue.put_nowait(task.model_copy())
+        try:
+            yield queue
+        finally:
+            listeners.remove(queue)
+            if not listeners:
+                self._listeners.pop(task_id, None)
+
+    def _publish(self, task: ProductionTask) -> None:
+        for queue in self._listeners.get(task.task_id, ()):
+            # 慢连接优先接收新状态，内存开销有界。
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(task.model_copy())
 
     def get(self, task_id):
         if task_id not in self.tasks:
@@ -39,6 +65,7 @@ class ProductionJobs:
             if task.status == "cancelled":
                 raise asyncio.CancelledError
             task.message = message
+            self._publish(task)
             logger.info("event=presentation_progress task_id=%s stage=%s", task.task_id, message)
 
         async def ask(question):
@@ -46,6 +73,7 @@ class ProductionJobs:
             task.status, task.message = "awaiting_user", question
             future = asyncio.get_running_loop().create_future()
             self.answers[task.task_id] = future
+            self._publish(task)
             try:
                 answer = await future
             finally:
@@ -75,10 +103,14 @@ class ProductionJobs:
             task.message = detail.get("message", "制作失败。") if isinstance(detail, dict) else f"{task.message}阶段失败，请重试或查看服务日志。"
             logger.info("event=presentation_terminal task_id=%s status=failed",task.task_id)
 
+        finally:
+            self._publish(task)
+
     def cancel(self, task_id):
         task = self.get(task_id)
         if task.status in {"running","awaiting_user"}:
             task.status, task.message = "cancelled", "已取消。"
+            self._publish(task)
             # 工作线程可能仍持有文件，待其返回后在阶段边界清理临时目录。
             future = self.answers.get(task_id)
             if future and not future.done():
@@ -91,6 +123,7 @@ class ProductionJobs:
         if task.status != "awaiting_user" or not future or future.done():
             raise HTTPException(409, detail={"message":"此任务当前没有待回答的问题。"})
         task.status, task.message = "running", "已收到说明"
+        self._publish(task)
         future.set_result(message)
         return task
 

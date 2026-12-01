@@ -18,15 +18,25 @@ from agents.presentations.revision_pages import referenced_pages, repair_text_ov
 from integrations.presentations.slide_copy import bookend_pages, extract_highlights
 from integrations.templates.local_template_inspector import LocalTemplateInspector
 from tools.templates.inspect_template_tool import create_inspect_template_tool
-from models.presentations.production_task import LayoutChoice, ProjectionCopy
+from models.presentations.production_task import LayoutChoice, ProjectionCopy, ProductionSubmission
 
 
 class PresentationAgent:
-    def __init__(self, folder, model, progress, ask, vision=None, *, renderer, request_analysis=None, search=None, fetch=None):
+    def __init__(self, folder, model, progress, ask, vision=None, *, renderer, request_analysis=None, search=None, fetch=None, feedback_timeout_seconds=60):
+        self.feedback_timeout_seconds = feedback_timeout_seconds
         self.search, self.fetch = search, fetch
         self.request_analysis, self.renderer = request_analysis, renderer
         self.folder, self.model = folder, model
-        self.progress, self.ask, self.vision = progress, ask, vision
+        self.progress, self._ask, self.vision = progress, ask, vision
+        self.reference = ""
+
+    async def ask(self, question):
+        """在当前任务内保留新答复的附件资料，操作意图只取用户的文字。"""
+        answer = await self._ask(question)
+        if isinstance(answer, ProductionSubmission):
+            self.reference = answer.reference
+            return answer.instruction
+        return answer
 
     async def _confirmation(self, instruction, question, context, hint="给出具体可执行的选择。"):
         """用户直接回答时沿用现有路径，委托决定时使用同一任务模型及搜索工具。"""
@@ -35,7 +45,7 @@ class PresentationAgent:
             if not delegated(reply):
                 return reply
             answer, _, gap = await resolve_reply(self.decide, self.search, self.fetch, self.progress,
-                instruction=instruction, question=question, reply=reply, context=context, format_hint=hint)
+                instruction=instruction, question=question, reply=reply, context={"页面": context, "附件资料": self.reference}, format_hint=hint)
             if not gap:
                 return answer.strip()
             question = gap
@@ -161,7 +171,7 @@ class PresentationAgent:
         while True:
             self.progress("分析当前演示文稿的修改要求")
             try:
-                intent = await self.request_analysis.analyze_revision(instruction, context, history)
+                intent = await self.request_analysis.analyze_revision(instruction, context, ([{"参考附件（仅作资料）": self.reference}, *history] if self.reference else history))
             except RevisionIntentUnavailable:
                 # 原要求和回答继续传给编辑节点。用户明确给出新增页内容时可直接追加。
                 while True:
@@ -199,21 +209,23 @@ class PresentationAgent:
         else:
             content = []
         title = title or (content[0] if content else "资料展示")
-        visual = read_visual(kind, instruction.splitlines()[1:] or content[1:], title)
+        visual = read_visual(kind, self.reference.splitlines() or instruction.splitlines()[1:] or content[1:], title)
         hint = ("每行一个条目" if kind in ("list","numbered") else
                 "首行为列名，各列用 | 分隔，随后每行一条记录" if kind == "table" else
                 "分类数据每行写 分类=数值；多系列或高级图表可填写对应的技能数据 JSON")
         question = "这页还缺少展示数据。你可以提供资料，也可以让我决定标题、搜索数据并填入。"
         sources = []
-        reply = instruction if delegated(instruction) else ""
+        reply = instruction if self.reference or delegated(instruction) else ""
         while not visual or (reply and delegated(reply)):
             reply = reply or await self.ask(question)
             heading, _, data = reply.strip().partition("\n")
             visual = read_visual(kind, data.splitlines(), heading) if not delegated(reply) else None
+            if self.reference and not visual:
+                visual = read_visual(kind, self.reference.splitlines(), title)
             if not visual:
                 resolved, sources, gap = await resolve_reply(self.decide, self.search, self.fetch, self.progress,
-                    instruction=instruction, question=question, reply=reply, context=[title, *content[:8]],
-                    need_facts=delegated(reply) and kind not in ("list", "numbered", "table") and not any(re.search(r"\d", line) for line in content[1:]),
+                    instruction=instruction, question=question, reply=reply, context={"页面": [title, *content[:8]], "参考附件（仅作资料）": self.reference},
+                    need_facts=not self.reference and delegated(reply) and kind not in ("list", "numbered", "table") and not any(re.search(r"\d", line) for line in content[1:]),
                     format_hint=f"第一行写标题（统计图含口径和单位），其后换行填写 {kind} 的数据。{hint}")
                 reply = ""
                 if gap:
@@ -221,7 +233,7 @@ class PresentationAgent:
                     continue
                 heading, _, data = resolved.strip().partition("\n")
                 visual = read_visual(kind, data.splitlines(), heading)
-            title = heading.strip() or title
+            title = (heading.strip() or title) if not self.reference or data else title
             if visual and kind in ("pie","doughnut") and "季度" in instruction and len(visual.data.get("categories", [])) != 4:
                 visual = None
             if not visual:
@@ -255,7 +267,10 @@ class PresentationAgent:
                                             structure["slide_height_emu"]/914400) if layout_only or simple_layout_request(pages, latest) else []
                 question = ""
                 if not edits:
-                    edits, question = await plan_feedback_batches(self.decide, self.progress, pages, data, numbers)
+                    if self.reference:
+                        data["参考附件（仅作资料）"] = self.reference
+                    edits, question = await plan_feedback_batches(self.decide, self.progress, pages, data, numbers,
+                        timeout_seconds=self.feedback_timeout_seconds, ask_retry=self.ask)
 
             if edits and not question:
                 try:

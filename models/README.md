@@ -274,3 +274,7 @@ presentations/production_task.py 中的 RevisionIntent 是 RequestAnalysisAgent 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 
 制作阶段内部决策 `production_task.ClarificationDecision` 由模型创建，制作 Agent 使用。action 选择 answer、search 或 gap，text 为决定、查询词或缺口，sources 是本轮所用网页的 1 起序号。接口继续返回 ProductionTask。
+
+制作反馈解析器创建内部 ProductionSubmission，instruction 为用户填写的要求，reference 为本次文件的可读文字。制作 Agent 在当前任务内使用该资料。
+
+OutlineBullet.point_ids 在手动新增时用 manual: 加 UUID 标记用户撰写的要点。
