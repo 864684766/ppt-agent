@@ -12,6 +12,14 @@ from typing import Any
 CHAT_RESPONSES: dict[int | str, dict[str, Any]] = {
     code: {"model": ChatErrorResponse} for code in (400, 404, 413, 415, 422, 502, 503)
 }
+# 显式声明 FastAPI 接受的字典类型，避免静态检查器把嵌套字面量推断得过窄。
+CHAT_STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "SSE事件流：start、progress、result或error。",
+        "content": {"text/event-stream": {"schema": {"type": "string"}}},
+    },
+    **CHAT_RESPONSES,
+}
 # JSON允许message/template_key；附件必须以multipart文件字段发送，不能塞入base64。
 CHAT_REQUEST_BODY = {"requestBody": {"required": True, "content": {
     "application/json": {"schema": ChatRequest.model_json_schema()},
