@@ -12,7 +12,7 @@ import { buildIssues } from '../lib/buildIssues'
 import { insertAddedPages, mergeOutline } from '../lib/mergeOutline'
 
 type RequestInput = { message: string; file: File | null; templateKey: string | null; previousTaskId: string | null }
-type Turn = { id: number; input: RequestInput; progress: string[]; thinking: string[]; result: ChatResult | null; error: string; running: boolean }
+type Turn = { id: number; input: RequestInput; progress: string[]; thinking: { runId: string; chunks: string[] }[]; result: ChatResult | null; error: string; running: boolean }
 function QuestionCard({ question }: { question: Question }) {
   return <div className="question-card"><div className="question-title"><strong>需要你的想法</strong></div><p>{question.question}</p>{question.reason && <p>{question.reason}</p>}<p className="question-hint">可以在下方补充文字或附件，作为新一轮资料提交。原问题的选项恢复接口尚未接入。</p></div>
 }
@@ -138,7 +138,14 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     try {
       await streamChat(input, request.signal, ({ event: kind, data }) => {
         if (kind === 'progress' && typeof data.message === 'string') update((turn) => ({ ...turn, progress: [...turn.progress, data.message as string] }))
-        if (kind === 'thinking' && typeof data.text === 'string') update((turn) => ({ ...turn, thinking: [...turn.thinking, data.text as string] }))
+        if (kind === 'thinking' && typeof data.text === 'string') update((turn) => {
+          const runId = typeof data.run_id === 'string' ? data.run_id : 'legacy'
+          const index = turn.thinking.findIndex((group) => group.runId === runId)
+          const thinking = [...turn.thinking]
+          if (index < 0) thinking.push({ runId, chunks: [data.text as string] })
+          else thinking[index] = { ...thinking[index], chunks: [...thinking[index].chunks, data.text as string] }
+          return { ...turn, thinking }
+        })
         if (kind === 'outline_draft' && data.outline) { setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
         if (kind === 'error') {
           const message = typeof data.message === 'string' ? data.message : '处理失败。'

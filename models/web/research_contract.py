@@ -21,20 +21,11 @@ class SearchPlan(BaseModel):
     query: str = Field(min_length=1, max_length=200, description="适合搜索引擎的简短搜索词，保留用户需求中的关键实体和限定。")
 
 
-class AlternativeCandidate(BaseModel):
-    """主题相关但不满足明确要求的备用候选，由检查模型提出。"""
-
-    candidate_id: str = Field(description="本轮搜索结果中真实存在的候选编号。")
-    unmet_requirement: str = Field(min_length=1, description="该候选不满足的用户明确要求，例如不是官方来源。")
-
-
 class SearchReview(BaseModel):
     """检查模型的结果；相关仅指摘要初筛，不表示事实或来源已核实。"""
 
     # 必填；无合适候选时为[]。工作流会再次检查ID是否属于本轮候选。
-    relevant_ids: list[str] = Field(description="标题或摘要能提供相关主题或背景、且符合明确来源限制的候选编号。")
-    # 备用候选仅供后续用户决定；不能自动当作符合原始要求的资料。
-    alternatives: list[AlternativeCandidate] = Field(description="主题相关但不满足明确限定的候选及原因；没有时为空数组。")
+    relevant_ids: list[str] = Field(description="标题或摘要与主题或背景相关，且未明显违反用户明确限制的候选编号；无法确认时仍需读取核对。")
     # 记录当前批次尚未满足的要求；不是对整个互联网的结论。
     unmet_requirements: list[str] = Field(description="本轮候选未满足的用户明确要求；没有时为空数组。")
     # 必填；用于下轮改词，工作流会截取前300个字符避免输入持续变长。
@@ -62,12 +53,6 @@ class ResearchCandidate(TypedDict):
     search_strategies: list[str]  # 查询时使用的策略，server_default不是实际引擎名称。
 
 
-class ResearchAlternative(ResearchCandidate):
-    """备用候选：除网页信息外，保留各轮指出的不满足要求原因。"""
-
-    unmet_reasons: list[str]  # 不重复的原因；仅表示摘要判断，不代表已核实正文。
-
-
 class ResearchState(TypedDict):
     """一次研究流程的临时状态；调用者负责保管，不提供跨进程持久化。"""
 
@@ -87,8 +72,6 @@ class ResearchState(TypedDict):
     unreviewed: list[WebSearchItem]  # 单条检查仍超限的候选；不是无关结果，可能在后续轮次重新检查。
     review_timeout_candidates: list[WebSearchItem]  # 超时批次及本轮尚未检查的候选，不表示无关。
     accepted: list[ResearchCandidate]  # 跨轮去重后的初筛候选。
-    alternatives: list[ResearchAlternative]  # 跨轮去重备用候选，不计入正式候选数量。
-    selected_alternatives: list[ResearchAlternative]  # 用户明确选中的备用候选；仍不视为满足原要求的正式资料。
     read_index: int  # 下一条待读正式候选的下标；每次读取后写入检查点。
     pages: list[WebResearchPage]  # 已提炼网页的元数据，不含正文。
     page_extractions: list[WebPageExtractionRecord]  # 单页提炼要点与来源，供后续汇总；不含网页正文。

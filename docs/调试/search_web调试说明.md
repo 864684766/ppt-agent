@@ -4,11 +4,11 @@
 
 资料收集按WEB_SEARCH_PROVIDER选择Tavily或SearXNG；选择SearXNG时不传engines，由服务端general分类选择引擎；结果不足时根据检查反馈调整搜索词。`max_attempts`是包含首轮的总搜索次数，达到有效来源目标且无明确缺口，或搜索及读取上限耗尽时停止。真实研究测试入口需要真实模型和所选搜索服务。
 
-资料不足时返回`awaiting_user`及`user_options`：有候选时可选`provide_materials`（补充资料）或`use_current`（使用当前候选）；有备用时还可选`use_alternatives`并传入选中的候选编号；所有不足场景均可选`end_conversation`（结束）。`apply_user_decision`接收实际选择并返回状态；当前没有chat接口接线、前端交互、资料上传后的自动恢复或持久化。搜索全部失败会在消息中明确说明；候选仍需读取正文核对。
+资料不足时返回`awaiting_user`及`user_options`：有候选时可选`provide_materials`（补充资料）或`use_current`（使用当前候选）；所有不足场景均可选`end_conversation`（结束）。`apply_user_decision`接收实际选择并返回状态；当前没有chat接口接线、前端交互、资料上传后的自动恢复或持久化。搜索全部失败会在消息中明确说明；候选仍需读取正文核对。
 
 **阅读代码的顺序：**先看 `tests/test_research_workflow.py` 如何创建模型、客户端和工具，再看 `workflows/web/web_research_workflow.py` 的 `run → _query → _review → _next`。查询Agent使用模型生成搜索词，由代码调用宿主注入的默认搜索工具；它目前不是 `create_agent` 自动选择工具。检查Agent只返回候选编号和反馈；图会过滤不存在的编号、按完整URL合并候选。需要观察某一轮时，可在图的 `_query`、`_review` 打断点。
 
-`test_real_research` 的测试包装类会逐轮打印搜索策略、搜索词、候选与检查Agent输出，包括备用候选及原因；这些输出仅用于测试，不写入应用日志；最终结果另行输出图累计的备用候选。最后打印工作流的正式候选、状态、提示及用户选项。使用 `pytest -s` 或 PyCharm 的pytest运行器查看；运行会调用真实模型和搜索服务。
+`test_real_research` 的测试包装类会逐轮打印搜索策略、搜索词、候选与检查Agent输出；这些输出仅用于测试，不写入应用日志。最后打印工作流的正式候选、状态、提示及用户选项。使用 `pytest -s` 或 PyCharm 的pytest运行器查看；运行会调用真实模型和搜索服务。
 
 `tests/test_search_web.py` 中 `test_searxng_raw_response` 只发送q和format，打印服务器原始JSON，不截取也不经过工具，便于与相同参数的浏览器地址对照。`test_tool_return_result` 执行项目工具：引擎和语言由测试变量指定，服务端响应会被转换并按max_results（1至10）截取；两次独立请求可能因上游状态、网络或排序发生变化。原始结果可含图片和视频及其专有字段；工具只公开统一候选字段，不能视为完整媒体搜索结果。
 
@@ -95,7 +95,7 @@ uv run --locked python -m pytest tests/test_search_web.py -s -q
 SearXNG接口依据：[官方Search API](https://docs.searxng.org/dev/search_api.html)。latest镜像内容可能变化；本轮验证的是现有服务的接口行为，未读取服务器镜像digest。
 
 
-SearchReview的alternatives包含候选编号及不满足要求原因，unmet_requirements说明本轮不足；图已按完整URL累计备用候选及原因；可通过apply_user_decision传入use_alternatives和alternative_ids选择，备用仍单独保存，真实用户交互尚未接入。
+SearchReview的unmet_requirements说明本轮信息中尚未确认的要求；图按完整URL累计相关候选。
 
 ### 分批检查
 
@@ -103,7 +103,7 @@ SearchReview的alternatives包含候选编号及不满足要求原因，unmet_re
 
 2026-11-19分批真实验证：黄芪问题真实搜索5条，模型按2、2、1条依次检查，完成并保留2条正式候选，总耗时约85秒；这是单次结果，不能据此证明优于旧方案。另以真实审核模型设置1 token输出上限，5条候选均触发超限，双条拆分后逐条记录为未完成，流程正常结束；未使用模拟数据。
 
-真实研究测试在搜索后读取正式候选网页，每页默认最多3000字符，然后使用真实模型整理要点。输出【网页正文与读取失败】及【正文整理结果】；没有成功读取的正文时不调用整理模型。备用候选不会自动读取。读取与整理属于搜索图节点，每次读取后保存内存检查点；尚无真实用户交互，不是最终大纲。
+真实研究测试在搜索后读取正式候选网页，每页默认最多3000字符，然后使用真实模型整理要点。输出【网页正文与读取失败】及【正文整理结果】；没有成功读取的正文时不调用整理模型。读取与整理属于搜索图节点，每次读取后保存内存检查点；尚无真实用户交互，不是最终大纲。
 
 2026-11-19真实验证：黄芪案例的两个正式候选均返回HTTP 403，正文为空时未调用整理模型；膳食指南案例五轮未找到正式候选。另以真实搜索Python得到3条并成功读取，真实模型输出了带候选编号的要点和截断提示；输出有来源不代表事实经过核实，需人工复核。真实搜索asyncio案例读取5页后模型认为正文不相关，返回空要点及缺口。
 
@@ -148,7 +148,7 @@ SearchReview的alternatives包含候选编号及不满足要求原因，unmet_re
 
 2026-11-24：资料不足时图调用ask_user暂停，测试输出“待回答问题”；使用同一工作流实例和thread_id通过get_pending_question查询。工作流层answer接收question_id和选项代码provide_materials、use_current或end_conversation；补充文件与HTTP接口暂未接入，实例销毁或服务重启后不能恢复。模型超时或汇总输出超限为interrupted，不进入询问。
 
-2026-11-24真实验证：临时设置搜索1轮、最多读取1页，执行 `pytest tests/test_research_workflow.py -k 4ecb -x -q -s`，真实模型与搜索服务返回候选，网页读取为403，工作流进入ask_user暂停；测试用相同任务编号和问题编号回答end_conversation，得到cancelled并验证状态保留，1 passed。临时配置不修改.env。有少量可用资料后选择use_current、模型中断与备用候选选择未在该次验证中覆盖。
+2026-11-24真实验证：临时设置搜索1轮、最多读取1页，执行 `pytest tests/test_research_workflow.py -k 4ecb -x -q -s`，真实模型与搜索服务返回候选，网页读取为403，工作流进入ask_user暂停；测试用相同任务编号和问题编号回答end_conversation，得到cancelled并验证状态保留，1 passed。临时配置不修改.env。有少量可用资料后选择use_current和模型中断未在该次验证中覆盖。
 
 2026-11-24职责整理后，使用真实模型和SearXNG运行 `pytest tests/test_research_workflow.py -k 4ecb -x -q --capture=sys`（临时搜索1轮、最多1页），结果1 passed；`tests/test_search_web.py` 和 `tests/test_fetch_webpage.py` 共5 passed。其余模块回归及本地测试数据限制见技术文档。
 

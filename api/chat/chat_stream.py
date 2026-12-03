@@ -55,8 +55,8 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
             # 只为当前SSE请求注册回调；不影响并发请求，也不记录推理正文。
             callbacks = None
             if request.app.state.web_research_runtime.show_thinking:
-                callbacks = [ReasoningStreamHandler(lambda text: queue.put_nowait(
-                    ("thinking", {"task_id": task_id, "text": text})))]
+                callbacks = [ReasoningStreamHandler(lambda run_id, text: queue.put_nowait(
+                    ("thinking", {"task_id": task_id, "run_id": run_id, "text": text})))]
             attachment = submission.attachment
             result = await workflow.run(thread_id=task_id, question=submission.message,
                 file_name=attachment.file_name if attachment else None,

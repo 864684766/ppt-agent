@@ -85,9 +85,6 @@ def _set_insufficient_result(result: ResearchState) -> None:
         options.append("use_current")
     else:
         result["message"] = _no_content_message(result)
-    if result["alternatives"]:
-        result["message"] += f" 另有{len(result['alternatives'])}条备用候选；逐项选择将在后续接入。"
-        options.append("use_alternatives")
     options.append("end_conversation")
     result["user_options"] = options
 
@@ -105,7 +102,7 @@ def _no_content_message(state: ResearchState) -> str:
 
 def _build_question(state: ResearchState, question_id: str) -> dict:
     """将报告转成稳定问题；编号由图节点创建并保存到检查点。"""
-    options = [option for option in state["user_options"] if option != "use_alternatives"]
+    options = state["user_options"]
     issues = state["report"]["issues"] if state["report"] else []
     issue_text = "；".join(issue["message"] for issue in issues[:3])
     reason = (state["message"] + (" " + issue_text if issue_text else ""))[:1000]

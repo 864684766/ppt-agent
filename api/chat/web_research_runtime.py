@@ -36,8 +36,8 @@ class WebResearchRuntime:
         self._settings = settings
         self._lock = asyncio.Lock()
         self._resources: AsyncExitStack | None = None
-        self._workflow: WebResearchWorkflow | None = None
-        self._material_workflow: MaterialCollectionWorkflow | None = None
+        self._web_research_workflow: WebResearchWorkflow | None = None
+        self._material_collection_workflow: MaterialCollectionWorkflow | None = None
 
     @property
     def show_thinking(self) -> bool:
@@ -48,8 +48,8 @@ class WebResearchRuntime:
         """并发请求只创建一次工作流；初始化失败时关闭已创建的资源。"""
         async with self._lock:
             # 已初始化时直接返回确定非空的对象；否则创建后返回局部变量。
-            if self._workflow is not None:
-                return self._workflow
+            if self._web_research_workflow is not None:
+                return self._web_research_workflow
             async with AsyncExitStack() as resources:
                 model_http = await resources.enter_async_context(httpx.AsyncClient(
                     event_hooks={"request": [log_model_request], "response": [log_model_headers]}))
@@ -58,17 +58,19 @@ class WebResearchRuntime:
                     trust_env=self._settings.web_search_provider == "tavily"))
                 page_http = await resources.enter_async_context(
                     create_webpage_http_client(verify_tls=self._settings.webpage_tls_verify))
-                workflow, material_workflow = self._create_workflow(model_http, search_http, page_http)
+                web_research_workflow, material_collection_workflow = self._create_workflow(
+                    model_http, search_http, page_http
+                )
                 self._resources = resources.pop_all()
-                self._workflow = workflow
-                self._material_workflow = material_workflow
-                return workflow
+                self._web_research_workflow = web_research_workflow
+                self._material_collection_workflow = material_collection_workflow
+                return web_research_workflow
 
     async def get_material_workflow(self) -> MaterialCollectionWorkflow:
         """复用应用生命周期内的资料图及其内存检查点。"""
         await self.get_workflow()
-        assert self._material_workflow is not None
-        return self._material_workflow
+        assert self._material_collection_workflow is not None
+        return self._material_collection_workflow
 
     def _create_workflow(self, model_http: httpx.AsyncClient, search_http: httpx.AsyncClient,
                          page_http: httpx.AsyncClient) -> tuple[WebResearchWorkflow, MaterialCollectionWorkflow]:
@@ -98,14 +100,13 @@ class WebResearchRuntime:
         # MaterialSummaryAgent 返回汇总 Agent 对象，调用时接收已提炼要点并按需生成大纲。
         # 普通提示词用于汇总；最终输出超长时使用单独的重试提示词。
         # output_tokens 用于估算每批输入规模。timeout_seconds 是模型调用的超时配置。
-        # 展示思考内容时逐批处理，减少不同批次内容交错；否则最多同时处理 3 批。
-        # 并发数只影响中间批次，不保证供应商一定返回思考内容。
+        # 汇总并发数独立配置，思考事件按模型调用分组。
         summary = MaterialSummaryAgent(model=model, prompt=prompt("materials/material_summary.md"),
                                        retry_prompt=prompt("materials/material_summary_retry.md"),
                                        output_tokens=settings.llm_max_tokens, timeout_seconds=settings.llm_timeout_seconds,
-                                       batch_concurrency=1 if settings.llm_show_thinking else 3)
+                                       batch_concurrency=settings.material_summary_concurrency)
         # WebResearchWorkflow 返回已组装的网页研究工作流；创建时不会运行各节点。
-        web = WebResearchWorkflow(
+        web_research_workflow = WebResearchWorkflow(
             # 查询 Agent 生成搜索词并调用搜索工具；检查 Agent 判断搜索候选是否相关。
             query_agent=ResearchQueryAgent(model=model, tool=search, prompt=prompt("web/research_query.md")),
             review_agent=ResearchReviewAgent(model=model, prompt=prompt("web/research_review.md")),
@@ -119,7 +120,7 @@ class WebResearchRuntime:
             material_summary_agent=summary,
             target_count=settings.research_target_source_count, max_attempts=settings.research_max_search_rounds,
             max_pages=settings.research_max_web_pages,
-            extraction_concurrency=1 if settings.llm_show_thinking else 3,
+            extraction_concurrency=settings.research_extraction_concurrency,
         )
         # 返回“文件格式 -> 读取器”的字典，供文件读取入口按扩展名选择解析方式。
         # PDF 页面需要时由 Pdfium 渲染、RapidOCR 识别；旧版 doc 可使用 Gotenberg 转换。
@@ -135,23 +136,23 @@ class WebResearchRuntime:
                                       max_blocks=settings.document_max_blocks, max_cells=settings.document_max_cells),
             max_file_bytes=settings.upload_max_file_bytes, max_uncompressed_bytes=settings.upload_max_uncompressed_bytes)
         # 返回上层资料收集工作流，负责按需求编排网页、文件、汇总及必要的用户询问。
-        material = MaterialCollectionWorkflow(
+        material_collection_workflow = MaterialCollectionWorkflow(
             # 需求分析 Agent 判断资料来源和执行计划；web_workflow 复用上面的网页工作流。
             request_agent=RequestAnalysisAgent(model=model, prompt=prompt("materials/request_analysis.md"),
                 list_skills=create_list_skills_tool(catalog=LocalSkillCatalog(directory=PROJECT_ROOT / "skills"))),
             read_skill=create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills")),
             # 文件提炼 Agent 先通过 file_reader 解析，再用模型提取相关要点。
-            web_workflow=web, file_agent=FileExtractionAgent(model=model, file_reader=file_reader,
+            web_workflow=web_research_workflow, file_agent=FileExtractionAgent(model=model, file_reader=file_reader,
                 prompt=prompt("materials/file_extraction.md")), summary_agent=summary,
             # 开放搜索使用配置中的来源目标，指定资料按用户给出的来源检查。
             target_count=settings.research_target_source_count)
         # 返回两个工作流对象的元组；调用方分别保存，之后才通过工作流方法启动任务。
-        return web, material
+        return web_research_workflow, material_collection_workflow
 
     async def close(self) -> None:
         """服务停止时关闭连接；进程内检查点也随工作流实例失效。"""
         if self._resources is not None:
             await self._resources.aclose()
         self._resources = None
-        self._workflow = None
-        self._material_workflow = None
+        self._web_research_workflow = None
+        self._material_collection_workflow = None

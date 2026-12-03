@@ -18,5 +18,5 @@ class ResearchReviewAgentContract(Protocol):
     """检查Agent需要提供候选审核能力。"""
 
     async def review(self, *, question: str, candidates: list[WebSearchItem]) -> SearchReview:
-        """按用户问题检查候选，返回正式候选、备用候选和反馈。"""
+        """按用户问题检查候选，返回相关编号及反馈。"""
         ...

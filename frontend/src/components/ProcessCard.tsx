@@ -2,7 +2,7 @@ import { Sparkles } from 'lucide-react'
 
 type Props = {
   progress: string[]
-  thinking: string[]
+  thinking: { runId: string; chunks: string[] }[]
   running: boolean
   incomplete: boolean
 }
@@ -18,6 +18,6 @@ export function ProcessCard({ progress, thinking, running, incomplete }: Props) 
         {Array.from(step, (character, characterIndex) => <span key={characterIndex} aria-hidden="true" className={active ? 'progress-character' : undefined} style={active ? { animationDelay: `${characterIndex * 24}ms` } : undefined}>{character}</span>)}
       </span></div>
     })}</div>}
-    {thinking.length > 0 && <details className="thinking" open><summary>思考过程 <span>模型推理</span></summary><div className="thinking-content">{thinking.map((chunk, index) => <span key={index} className={running ? 'thinking-chunk' : undefined}>{chunk}</span>)}</div></details>}
+    {thinking.length > 0 && <details className="thinking" open><summary>思考过程 <span>模型推理</span></summary>{thinking.map((group, groupIndex) => <div className="thinking-content" key={group.runId}><strong>模型调用 {groupIndex + 1}</strong><div>{group.chunks.map((chunk, index) => <span key={index} className={running ? 'thinking-chunk' : undefined}>{chunk}</span>)}</div></div>)}</details>}
   </div>
 }

@@ -20,7 +20,7 @@
 | 资料 | read_material 工具输入与公开输出 | ReadMaterialInput、ReadMaterialOutput、MaterialReadLocation | [read_material_contract.py](materials/read_material_contract.py) |
 | 联网 | 内部候选网页 | WebSearchCandidate | [web_search_candidate.py](web/web_search_candidate.py) |
 | 联网 | search_web输入与公开输出 | SearchWebInput、SearchWebOutput、WebSearchItem | [search_web_contract.py](web/search_web_contract.py) |
-| 联网 | 独立网页资料收集的规划、审查及图状态；ResearchState的review_batches记录待检查批次，unreviewed记录超限未完成的候选；selected_alternatives记录用户明确选择的备用资料，不等同正式候选 | SearchPlan、AlternativeCandidate、SearchReview、ResearchCandidate、ResearchAlternative、ResearchState | [research_contract.py](web/research_contract.py) |
+| 联网 | 独立网页资料收集的规划、审查及图状态；ResearchState的review_batches记录待检查批次，unreviewed记录超限未完成的候选 | SearchPlan、SearchReview、ResearchCandidate、ResearchState | [research_contract.py](web/research_contract.py) |
 | 联网 | fetch_webpage输入与公开输出 | FetchWebpageInput、FetchWebpageOutput | [fetch_webpage_contract.py](web/fetch_webpage_contract.py) |
 | 联网 | 内部网页内容与读取结果 | WebpageContent、WebpageReadResult | [webpage_content.py](web/webpage_content.py) |
 | 技能 | 内部技能摘要 | SkillSummary | [skill_summary.py](skills/skill_summary.py) |
@@ -245,7 +245,7 @@ ResearchState.summary_deferred 表示网页要点统一汇总留给上层；状�
 搜索候选WebSearchCandidate与WebSearchItem的engines仅表示供应商提供的来源引擎；Tavily不提供时为空。WEB_SEARCH_PROVIDER和TAVILY_API_KEY由Settings读取，密钥不进入数据模型或工具输出。
 
 ChatRequest.previous_task_id 接受上一轮任务编号，ChatReadResponse 回显父轮并返回新的 task_id。ChatReadResponse.file_sources 将累计文件来源编号关联到文件名。MaterialCollectionState 通过 prior_topic、prior_inputs、prior_pages、file_sources 和 file_source_id 保留编排所需的上下文及来源。
-SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号、备用候选及明确缺口继续独立校验。
+SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号及明确缺口继续独立校验。
 
 续轮需求分析可选择 existing/single，使用已继承要点直接生成新版大纲。需求分析仅查看前八条要点各最多三百字符和总条数；汇总仍使用完整要点。JSON 解析失败时再请求一次简短来源选择，仍需验证文件及联网约束。
 

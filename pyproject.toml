@@ -28,6 +28,7 @@ dependencies = [
     "rapidocr==3.10.0",
     "onnxruntime==1.31.1",
     "playwright==1.65.2",
+    "boto3-stubs~=1.43.125",
 ]
 
 [dependency-groups]

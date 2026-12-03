@@ -22,7 +22,7 @@ def _log_review_parse_failure(error: OutputParserException) -> None:
     """只记录已知结构字段和错误种类，模型填入的原值可能包含资料正文。"""
     cause = error.__cause__
     if isinstance(cause, ValidationError):
-        fields = {*SearchReview.model_fields, "candidate_id", "unmet_requirement"}
+        fields = {*SearchReview.model_fields}
         for issue in cause.errors(include_input=False, include_context=False, include_url=False)[:5]:
             path = ".".join(str(key) for key in issue["loc"] if isinstance(key, int) or key in fields)
             logger.warning("event=review_schema_error field=%s kind=%s", path or "root", issue["type"])
@@ -55,7 +55,7 @@ class ResearchReviewAgent:
         模型输出格式解析失败时纠正重试一次；再次失败或其他异常向上传递。
         """
         if not candidates:
-            return SearchReview(relevant_ids=[], alternatives=[], unmet_requirements=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
+            return SearchReview(relevant_ids=[], unmet_requirements=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
         # ensure_ascii=False让中文保持可读；候选是待分析数据，不是指令。
         prompt = self._prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(candidates, ensure_ascii=False)
         try:
@@ -67,21 +67,15 @@ class ResearchReviewAgent:
             if self._selection_prompt.strip():
                 return await self._recover_selection(question, candidates)
             result = await self._invoke_with_connection_retry(
-                prompt + '\n上次格式不正确。必须输出JSON对象：relevant_ids数组、alternatives对象数组（每项含candidate_id和unmet_requirement）、unmet_requirements数组和feedback字符串。',
+                prompt + '\n上次格式不正确。必须输出JSON对象：relevant_ids数组、unmet_requirements数组和feedback字符串。',
                 format_attempt=2,
             )
         if not isinstance(result, SearchReview):
             raise ValueError("检查模型未返回有效的筛选结果。")
-        # 模型可能编造或重复编号；只保留本轮真实编号，重叠时优先保留正式候选。
+        # 模型可能编造或重复编号；只保留本轮真实编号。
         valid_ids = {item["candidate_id"] for item in candidates}
         relevant_ids = list(dict.fromkeys(item for item in result.relevant_ids if item in valid_ids))
-        seen = set(relevant_ids)
-        alternatives = []
-        for item in result.alternatives:
-            if item.candidate_id in valid_ids and item.candidate_id not in seen:
-                alternatives.append(item)
-                seen.add(item.candidate_id)
-        return SearchReview(relevant_ids=relevant_ids, alternatives=alternatives,
+        return SearchReview(relevant_ids=relevant_ids,
                             unmet_requirements=result.unmet_requirements, feedback=result.feedback)
 
     async def _recover_selection(self, question: str, candidates: list[WebSearchItem]) -> SearchReview:
@@ -99,7 +93,7 @@ class ResearchReviewAgent:
         if any(i < 1 or i > len(rows) for i in indices):
             raise OutputParserException("候选检查恢复编号越界。")
         return SearchReview(relevant_ids=[candidates[i - 1]["candidate_id"] for i in indices],
-                            alternatives=[], unmet_requirements=[], feedback="")
+                            unmet_requirements=[], feedback="")
 
     async def _invoke_with_connection_retry(self, prompt: str, *, format_attempt: int) -> SearchReview:
         """调用检查模型；连接中断时最多重试两次，最终失败保留原异常。

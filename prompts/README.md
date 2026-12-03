@@ -5,7 +5,7 @@
 | 文件 | 调用方 | 状态 |
 | --- | --- | --- |
 | templates/template_visual_analysis.md | integrations/templates/langchain_template_vision.py（外层读取并注入） | 当前视觉识别模块使用；真实测试入口为tests/test_template_vision.py |
-| web/research_query.md / web/research_review.md | 查询与检查子Agent（外层读取并注入） | 搜索后筛选主题、子主题和有用背景，未覆盖的明确要求留在检查结果中 |
+| web/research_query.md / web/research_review.md | 查询与检查子Agent（外层读取并注入） | 检查仅依据候选信息初筛；无法确认的明确要求留在检查结果中，相关候选仍可读取 |
 
 普通PPT概述任务中，网页和文件提炼提示建议每个分段提取1至3个主题要点，保留重要事实及来源；用户明确要求细节时按需求覆盖。该数量是模型提示，并非程序硬限制，结果需验证。
 

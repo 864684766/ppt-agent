@@ -97,15 +97,36 @@ class MaterialCollectionWorkflow:
         if file_name is not None:
             source_id = "uploaded_file" if not file_sources else f"uploaded_file_{thread_id}"
             file_sources[source_id] = file_name
-        state: MaterialCollectionState = {"question": question, "allow_web": allow_web, "analysis": None, "question_kind": None, "use_current": False,
-            "prior_topic": previous.get("prior_topic", ""), "prior_inputs": previous.get("prior_inputs", []),
+        state: MaterialCollectionState = {
+            # 当前需求和意图分析结果。
+            "question": question,
+            "allow_web": allow_web,
+            "analysis": None,
+            "question_kind": None,
+            "use_current": False,
+            # 续轮继承的资料与本轮文件标识。
+            "prior_topic": previous.get("prior_topic", ""),
+            "prior_inputs": previous.get("prior_inputs", []),
             "prior_outline": previous.get("prior_outline"),
-            "prior_pages": previous.get("prior_pages", []), "file_sources": file_sources,
+            "prior_pages": previous.get("prior_pages", []),
+            "file_sources": file_sources,
             "file_source_id": source_id,
-            "file_name": file_name, "file_content": file_content,
-            "target_count": self._target_count, "web": None, "file": None, "summary": None,
-            "skill_inputs": [], "summary_inputs": [], "outline": None, "outline_error": None,
-            "status": "running", "message": "", "report": None, "waiting_question": None}
+            "file_name": file_name,
+            "file_content": file_content,
+            # 本轮收集、汇总和最终交互状态。
+            "target_count": self._target_count,
+            "web": None,
+            "file": None,
+            "skill_inputs": [],
+            "summary_inputs": [],
+            "summary": None,
+            "outline": None,
+            "outline_error": None,
+            "status": "running",
+            "message": "",
+            "report": None,
+            "waiting_question": None,
+        }
         try:
             # 复制图的返回状态，避免清理内部字段时修改图返回的原对象。
             # LangGraph 的泛型存根未保留此图的 TypedDict 输入类型。
@@ -305,13 +326,7 @@ class MaterialCollectionWorkflow:
         points = self._collected_points(state, file)
         partial_inputs = [item.model_dump() for item in points]
         if not points:
-            if state["status"] == "interrupted":
-                return {"summary_inputs": []}
-            if web and (web["status"] == "interrupted" or web["stop_reason"] == "search_failed" or web["unreviewed"]):
-                return {"status": "interrupted", "message": web["message"], "summary_inputs": []}
-            if file and file.status != "completed":
-                return {"status": "interrupted", "message": "文件提炼未完成，暂时没有可编排的要点。", "summary_inputs": []}
-            return {"summary_inputs": []}
+            return self._empty_points_result(state, file)
         notify_progress("summarize")
         publish_outline_preview(points)
         plan = (state.get("analysis") or {}).get("plan") or {}
@@ -325,18 +340,7 @@ class MaterialCollectionWorkflow:
                 final=True, target_count=self._source_target(state), use_current=state["use_current"])
         except Exception as error:
             logger.error("event=material_summary_failed error_location=%s", safe_error_location(error))
-            code = ("model_timeout" if isinstance(error, (OpenAITimeoutError, TimeoutError)) else
-                    "model_connection" if isinstance(error, OpenAIConnectionError) else
-                    "output_too_long" if isinstance(error, LengthFinishReasonError) else "generation_failed")
-            if code == "generation_failed" and not isinstance(error, MaterialSummaryOutputError):
-                return {"status": "interrupted", "message": "资料汇总和大纲生成未完成，已保留原始提炼要点。",
-                        "outline_error": code, "summary_inputs": partial_inputs}
-            summary = draft_from_material_points(points)
-            if summary.outline is None:
-                return {"status": "interrupted", "message": "资料汇总未完成，暂无可编排的要点。",
-                        "outline_error": code, "summary_inputs": partial_inputs}
-            return {"summary": summary.model_dump(exclude={"outline"}), "outline": summary.outline.model_dump(),
-                    "outline_error": code, "summary_inputs": partial_inputs}
+            return self._summary_failure_result(error, points, partial_inputs)
         if summary.outline is None and summary.points:
             # 模型确认了可用内容但没有分页时，从其选出的依据组织草稿，保留缺口。
             selected = {point_id for point in summary.points for point_id in point.point_ids}
@@ -345,6 +349,39 @@ class MaterialCollectionWorkflow:
                     "outline_error": "generation_failed", "summary_inputs": partial_inputs}
         return {"summary": summary.model_dump(exclude={"outline"}), "outline": summary.outline.model_dump() if summary.outline else None,
                 "outline_error": None, "summary_inputs": partial_inputs}
+
+    @staticmethod
+    def _empty_points_result(state: MaterialCollectionState, file: FileExtraction | None) -> dict:
+        """没有可用要点时保留原中断原因，区分网页和文件失败。"""
+        if state["status"] == "interrupted":
+            return {"summary_inputs": []}
+        web = state["web"]
+        if web and (web["status"] == "interrupted" or web["stop_reason"] == "search_failed" or web["unreviewed"]):
+            return {"status": "interrupted", "message": web["message"], "summary_inputs": []}
+        if file and file.status != "completed":
+            return {"status": "interrupted", "message": "文件提炼未完成，暂时没有可编排的要点。", "summary_inputs": []}
+        return {"summary_inputs": []}
+
+    @staticmethod
+    def _summary_failure_result(error: Exception, points: list[MaterialInputPoint], inputs: list[dict]) -> dict:
+        """已知模型失败可回退草稿；未知异常只保留原始要点。"""
+        if isinstance(error, (OpenAITimeoutError, TimeoutError)):
+            code = "model_timeout"
+        elif isinstance(error, OpenAIConnectionError):
+            code = "model_connection"
+        elif isinstance(error, LengthFinishReasonError):
+            code = "output_too_long"
+        else:
+            code = "generation_failed"
+        if code == "generation_failed" and not isinstance(error, MaterialSummaryOutputError):
+            return {"status": "interrupted", "message": "资料汇总和大纲生成未完成，已保留原始提炼要点。",
+                    "outline_error": code, "summary_inputs": inputs}
+        draft = draft_from_material_points(points)
+        if draft.outline is None:
+            return {"status": "interrupted", "message": "资料汇总未完成，暂无可编排的要点。",
+                    "outline_error": code, "summary_inputs": inputs}
+        return {"summary": draft.model_dump(exclude={"outline"}), "outline": draft.outline.model_dump(),
+                "outline_error": code, "summary_inputs": inputs}
 
     async def _schedule_outline(self, state: MaterialCollectionState, points: list[MaterialInputPoint], inputs: list[dict], kind: str) -> dict:
         """追加时复用前版页面。失败保留资料并说明周计划仍未生成。"""
@@ -429,7 +466,17 @@ class MaterialCollectionWorkflow:
 
     @staticmethod
     def _finalize(state: MaterialCollectionState) -> dict:
-        """统一生成客观报告；缺口由模型判断，来源数由代码统计。"""
+        """先生成客观报告，再根据大纲和中断状态决定是否询问。"""
+        report = MaterialCollectionWorkflow._build_report(state)
+        if state["outline"]:
+            return MaterialCollectionWorkflow._finalize_outline(state, report)
+        if state["status"] == "interrupted":
+            return {"report": report, "waiting_question": None}
+        return MaterialCollectionWorkflow._question_for_missing_outline(state, report)
+
+    @staticmethod
+    def _build_report(state: MaterialCollectionState) -> dict:
+        """合并文件、网页及来源覆盖问题；来源数由实际引用计算。"""
         summary = state["summary"]
         referenced = {p for item in (summary or {}).get("points", []) for p in item["point_ids"]}
         sources = {(ref["kind"], ref["source_id"]) for item in state["summary_inputs"]
@@ -450,23 +497,31 @@ class MaterialCollectionWorkflow:
             issues.append({"type": "content_gap", "message": state["message"], "point_ids": []})
         if state["outline"] and not MaterialCollectionWorkflow._covers_requested_sources(state, sources):
             issues.append({"type": "source_requirement", "message": "本版大纲尚未覆盖全部指定资料。", "point_ids": []})
-        report = {"web": web["report"] if web else None,
-                  "file": file["report"] if file else None,
-                  "source_count": len(sources) if state["outline"] or state["status"] != "interrupted" else None,
-                  "target_source_count": target, "issues": issues}
-        if state["outline"]:
-            if state["outline_error"] in {"weekly_plan_failed", "schedule_failed"}:
-                return {"status": "interrupted", "message": state["message"], "report": report, "waiting_question": None}
-            if state["outline_error"]:
-                reason = {"model_timeout": "超时", "model_connection": "连接失败",
-                          "output_too_long": "输出超限"}.get(state["outline_error"], "失败")
-                return {"status": "interrupted", "message": f"模型整理{reason}，已按提炼顺序生成带来源的草稿。",
-                        "report": report, "waiting_question": None}
-            message = ("已根据现有资料生成大纲，可继续补充完善。"
-                       if issues or len(sources) < target else "大纲已生成。")
-            return {"status": "completed", "message": message, "report": report, "waiting_question": None}
-        if state["status"] == "interrupted":
-            return {"report": report, "waiting_question": None}
+        return {"web": web["report"] if web else None,
+                "file": file["report"] if file else None,
+                "source_count": len(sources) if state["outline"] or state["status"] != "interrupted" else None,
+                "target_source_count": target, "issues": issues}
+
+    @staticmethod
+    def _finalize_outline(state: MaterialCollectionState, report: dict) -> dict:
+        """区分正常大纲、模型回退草稿和未完成的行动计划。"""
+        outline_error = state["outline_error"]
+        if outline_error in {"weekly_plan_failed", "schedule_failed"}:
+            return {"status": "interrupted", "message": state["message"], "report": report, "waiting_question": None}
+        if outline_error:
+            reason = {"model_timeout": "超时", "model_connection": "连接失败",
+                      "output_too_long": "输出超限"}.get(outline_error, "失败")
+            return {"status": "interrupted", "message": f"模型整理{reason}，已按提炼顺序生成带来源的草稿。",
+                    "report": report, "waiting_question": None}
+        message = ("已根据现有资料生成大纲，可继续补充完善。"
+                   if report["issues"] or report["source_count"] < report["target_source_count"] else "大纲已生成。")
+        return {"status": "completed", "message": message, "report": report, "waiting_question": None}
+
+    @staticmethod
+    def _question_for_missing_outline(state: MaterialCollectionState, report: dict) -> dict:
+        """没有大纲且未中断时，构造可继续补充资料的问题。"""
+        summary = state["summary"]
+        issues = report["issues"]
         options = ["provide_materials"]
         if summary and summary["points"]:
             options.append("use_current")

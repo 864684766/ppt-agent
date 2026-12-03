@@ -85,6 +85,8 @@ class Settings(BaseSettings):
 
     # 仅控制向SSE客户端展示标准推理内容，不改变模型自身是否开启推理。
     llm_show_thinking: bool = Field(default=False, description="是否在SSE中展示LangChain标准推理内容，默认关闭；供应商未返回时不会产生事件。")
+    research_extraction_concurrency: int = Field(default=3, ge=1, le=3, description="同一网页同时提炼的最多分段数，默认3，范围1至3；与思考展示独立。")
+    material_summary_concurrency: int = Field(default=3, ge=1, le=3, description="资料汇总中间批次的最大并发数，默认3，范围1至3；与思考展示独立。")
 
     # 留空表示使用 llm_model；后续可独立替换每种任务的模型。
     # 大纲任务模型，空值回退llm_model；业务尚未接线。

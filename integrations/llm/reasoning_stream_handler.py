@@ -10,7 +10,7 @@ from langchain_core.outputs import ChatGenerationChunk, GenerationChunk
 class ReasoningStreamHandler(AsyncCallbackHandler):
     """把标准reasoning文本片段交给调用方，不记录正文或修改模型返回。"""
 
-    def __init__(self, emit: Callable[[str], None]) -> None:
+    def __init__(self, emit: Callable[[str, str], None]) -> None:
         self._emit = emit
 
     async def on_llm_new_token(self, token: str | list[str | dict[str, Any]], *,
@@ -24,4 +24,4 @@ class ReasoningStreamHandler(AsyncCallbackHandler):
             if block.get("type") == "reasoning":
                 text = block.get("reasoning")
                 if isinstance(text, str) and text:
-                    self._emit(text)
+                    self._emit(str(run_id), text)

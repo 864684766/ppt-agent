@@ -157,18 +157,17 @@ class WebResearchWorkflow:
             unreviewed = [x for x in state["unreviewed"] if x["url"] != item["url"]]
             logger.warning("event=research_review_unfinished count=1")
             return {"review_batches": remaining, "unreviewed": [*unreviewed, item]}
-        # 每轮都与正式池和备用池比较，确保同一URL不会重复计数。
-        accepted, alternatives = merge_research_candidates(
-            accepted=state["accepted"], alternatives=state["alternatives"],
+        # 按URL合并每轮候选，避免重复计数。
+        accepted = merge_research_candidates(
+            accepted=state["accepted"],
             candidates=batch, review=review, strategy="server_default",
         )
         # 本次成功检查过的URL不再属于未检查；即使模型判断为无关也已检查。
         checked_urls = {item["url"] for item in batch}
         unreviewed = [item for item in state["unreviewed"] if item["url"] not in checked_urls]
-        logger.info("event=research_review accepted_count=%d alternative_count=%d attempt=%d",
-                    len(accepted), len(alternatives), state["attempt"])
-        # 只保留简短反馈供下轮搜索；备用原因在alternatives中单独保存。
-        return {"accepted": accepted, "alternatives": alternatives, "feedback": review.feedback[:300],
+        logger.info("event=research_review accepted_count=%d attempt=%d", len(accepted), state["attempt"])
+        # 只保留简短反馈供下轮搜索。
+        return {"accepted": accepted, "feedback": review.feedback[:300],
                 "review_batches": remaining, "unreviewed": unreviewed}
 
     @staticmethod
@@ -287,16 +286,26 @@ class WebResearchWorkflow:
                     links.extend(part.follow_links)
             if failure:
                 index, error = failure
-                kind = ("model_connection" if isinstance(error, OpenAIConnectionError) else
-                        "model_timeout" if isinstance(error, (OpenAITimeoutError, TimeoutError)) else
-                        "model_service_error" if isinstance(error, OpenAIAPIError) else
-                        "page_format" if isinstance(error, OutputParserException) else "execution_failed")
+                kind = self._segment_failure_kind(error)
                 logger.warning("event=webpage_segment_incomplete segment=%d total=%d reason=%s error_location=%s",
                                index, total_chunks, kind, safe_error_location(error))
                 raise PartialPageExtractionError(
                     extraction=WebPageExtraction(points=points, follow_links=links), kind=kind,
                 ) from error
         return WebPageExtraction(points=points, follow_links=links)
+
+    @staticmethod
+    def _segment_failure_kind(error: Exception) -> str:
+        """将分段异常转换为安全分类；保留原先的判断顺序。"""
+        if isinstance(error, OpenAIConnectionError):
+            return "model_connection"
+        if isinstance(error, (OpenAITimeoutError, TimeoutError)):
+            return "model_timeout"
+        if isinstance(error, OpenAIAPIError):
+            return "model_service_error"
+        if isinstance(error, OutputParserException):
+            return "page_format"
+        return "execution_failed"
 
     @staticmethod
     def _after_fetch(state: ResearchState) -> Literal["query", "fetch", "summarize", "finalize"]:
@@ -380,7 +389,7 @@ class WebResearchWorkflow:
             defer_user_question: 默认False，由本图汇总并在资料不足时询问。True时交出单页要点，由上层汇总和判断。
 
         Returns:
-            ResearchState。accepted和alternatives分别为去重后的正式与备用候选，status为completed、awaiting_user
+            ResearchState。accepted为去重后的候选，status为completed、awaiting_user
             、collected（上层汇总）、insufficient（上层判断且没有要点）或interrupted，message解释结果；attempt为总次数，failed_attempts
             为搜索工具失败次数。completed只代表数量达标，不代表网页内容可信。
 
@@ -409,11 +418,43 @@ class WebResearchWorkflow:
             raise ValueError("任务编号已存在，请使用新编号或恢复原任务。")
         # 初始化一次任务所需的状态；这些字段不是持久化数据库或长期会话。
         supplied = provided_web_candidates(question)
-        state: ResearchState = {"question": question.strip(), "provided_urls_only": bool(supplied), "defer_user_question": defer_user_question, "workflow_error_stage": None, "workflow_error_kind": None, "target_count": target_count, "max_attempts": max_attempts, "max_pages": max_pages,
-            "attempt": 0, "query": "", "feedback": "", "candidates": [], "review_batches": [], "unreviewed": [], "review_timeout_candidates": [], "accepted": supplied, "alternatives": [], "selected_alternatives": [],
-            "failed_attempts": 0, "read_index": 0, "pages": [], "page_extractions": [], "needs_summary": False, "summary_deferred": False, "summary_length_exceeded": False, "read_failures": [], "summary": None, "effective_count": 0,
-            "status": "running", "message": "", "user_options": [], "stop_reason": "", "report": None,
-            "waiting_question": None}
+        state: ResearchState = {
+            # 本轮请求及宿主设置的收集上限。
+            "question": question.strip(),
+            "provided_urls_only": bool(supplied),
+            "defer_user_question": defer_user_question,
+            "target_count": target_count,
+            "max_attempts": max_attempts,
+            "max_pages": max_pages,
+            # 搜索候选、检查结果及读取进度。
+            "attempt": 0,
+            "query": "",
+            "feedback": "",
+            "candidates": [],
+            "review_batches": [],
+            "unreviewed": [],
+            "review_timeout_candidates": [],
+            "accepted": supplied,
+            "failed_attempts": 0,
+            "read_index": 0,
+            "pages": [],
+            "page_extractions": [],
+            "read_failures": [],
+            # 汇总、失败及最终用户交互状态。
+            "needs_summary": False,
+            "summary_deferred": False,
+            "summary_length_exceeded": False,
+            "summary": None,
+            "effective_count": 0,
+            "workflow_error_stage": None,
+            "workflow_error_kind": None,
+            "status": "running",
+            "message": "",
+            "user_options": [],
+            "stop_reason": "",
+            "report": None,
+            "waiting_question": None,
+        }
         # 每轮包含query和review两个节点；recursion_limit限制图的步数，
         # 不是模型输出token或单次HTTP超时。
         # LangGraph的通用接口返回类型较宽；该图以ResearchState构建，
@@ -457,10 +498,19 @@ class WebResearchWorkflow:
         snapshot = await self._graph.aget_state(config)
         result = cast(ResearchState, dict(snapshot.values or fallback))
         result["workflow_error_stage"] = snapshot.next[0] if snapshot.next else None
-        result["workflow_error_kind"] = ("model_timeout" if isinstance(error, (OpenAITimeoutError, TimeoutError)) else
-                                          "query_format" if result["workflow_error_stage"] == "query" and isinstance(error, OutputParserException) else
-                                          "model_connection" if isinstance(error, OpenAIConnectionError) else "execution_failed")
+        result["workflow_error_kind"] = self._execution_failure_kind(error, result["workflow_error_stage"])
         return finalize_research(result, question_id=uuid4().hex)
+
+    @staticmethod
+    def _execution_failure_kind(error: Exception, stage: str | None) -> str:
+        """图执行失败与分段失败有不同分类，查询格式错误仅适用于查询阶段。"""
+        if isinstance(error, (OpenAITimeoutError, TimeoutError)):
+            return "model_timeout"
+        if stage == "query" and isinstance(error, OutputParserException):
+            return "query_format"
+        if isinstance(error, OpenAIConnectionError):
+            return "model_connection"
+        return "execution_failed"
 
     @staticmethod
     def _after_finalize(state: ResearchState) -> str:
