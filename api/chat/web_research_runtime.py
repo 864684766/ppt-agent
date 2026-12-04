@@ -139,6 +139,9 @@ class WebResearchRuntime:
         material_collection_workflow = MaterialCollectionWorkflow(
             # 需求分析 Agent 判断资料来源和执行计划；web_workflow 复用上面的网页工作流。
             request_agent=RequestAnalysisAgent(model=model, prompt=prompt("materials/request_analysis.md"),
+                skill_prompt=prompt("materials/outline_skill_choice.md"),
+                workspace_prompt=prompt("materials/workspace_intent.md"),
+                revision_prompt=prompt("materials/presentation_revision_intent.md"),
                 list_skills=create_list_skills_tool(catalog=LocalSkillCatalog(directory=PROJECT_ROOT / "skills"))),
             read_skill=create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills")),
             # 文件提炼 Agent 先通过 file_reader 解析，再用模型提取相关要点。

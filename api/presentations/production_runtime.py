@@ -18,7 +18,11 @@ from domain.uploads.office_package_validation import validate_office_package
 
 
 def request_analyzer(model):
-    return RequestAnalysisAgent(model=model, prompt=(PROJECT_ROOT / "prompts/materials/request_analysis.md").read_text(encoding="utf8"))
+    prompts = PROJECT_ROOT / "prompts/materials"
+    return RequestAnalysisAgent(model=model, prompt=(prompts / "request_analysis.md").read_text(encoding="utf8"),
+        skill_prompt=(prompts / "outline_skill_choice.md").read_text(encoding="utf8"),
+        workspace_prompt=(prompts / "workspace_intent.md").read_text(encoding="utf8"),
+        revision_prompt=(prompts / "presentation_revision_intent.md").read_text(encoding="utf8"))
 
 
 async def workspace_intent(message: str):
