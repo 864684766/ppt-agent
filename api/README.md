@@ -11,3 +11,9 @@ API 层负责 HTTP 接入、传输及运行资源的组装；资料规则和模�
 | `transport/` | HTTP 请求日志中间件和通用 SSE 编码。 |
 
 `main.py` 负责应用生命周期并持有运行资源。SSE 接口为 `/ppt-agent/v1/chat/stream`。续轮请求携带 `previous_task_id`，从当前进程的资料检查点读取已提炼要点，生成本轮结果。[接口调试说明](../docs/调试/接口调试说明.md)
+
+## 运行时初始化
+
+`main.py` 在服务生命周期启动时调用 [material_agent_runtime.py](chat/material_agent_runtime.py)，组装固定资料 Agent 和网页、资料工作流，并分别创建模型、搜索及网页读取的 HTTP 客户端。客户端由运行时持有和关闭，业务适配器借用；创建组件不发送模型或搜索请求。配置或提示词无效时服务启动失败，已创建客户端会关闭。服务关闭时关闭客户端并丢弃进程内检查点。
+
+对话流程由 `ConversationWorkflow` 分析意图并选择资料分支；`MaterialCollectionWorkflow` 只负责本轮附件的提炼及结果转换。两者在初始化时组装，分流和可组合来源的进一步调整尚未完成。

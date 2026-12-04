@@ -19,6 +19,8 @@
 
 ## 设计与可维护性
 
+- 声明函数、方法、变量和参数时使用见名知意的名称，表达实际职责、对象或用途；避免 `web`、`data`、`result` 等在当前上下文中无法明确区分含义的笼统名称。必要时使用完整业务名称，例如 `web_research_workflow`；行业通用且无歧义的缩写可保留。新增或修改代码时检查命名与实际行为是否一致，不为追求长度而牺牲可读性。
+
 - 项目自定义数据模型统一放在根目录 models/，内部先按业务功能分组，例如 materials/、chat/、health/。同一功能的业务数据、工具输入和工具输出放在同一功能目录；不再按 entities/tools/api 横向分散。模型索引 models/README.md 必须随类型新增、移动和删除更新，明确创建方、使用方和内部/公开边界。
 - 文件和类型统一命名：Agent工具契约为 <操作>_contract.py，同一操作的输入、公开输出及输出条目集中定义，类型后缀仍为 Input / Output；相关内部查询结果可集中在 <业务>_query_results.py，保持业务实体与工具契约的依赖边界。按职责和实际复用需求拆分，不按类型数量机械拆文件；HTTP为 <业务>_request.py / <业务>_response.py；业务实体按具体对象命名。业务实现使用 material_catalog.py 这类明确功能名，工具入口以 _tool.py、路由以 _routes.py、校验以 _validator.py、协议以 _contract.py 说明角色。不使用 query.py、data.py、common.py 等无法独立判断用途的笼统命名，也不为凑齐目录预建空功能或假输出类。
 - 根目录职责仍分层：models 放数据契约，domain 放业务操作和协议，tools 放Agent适配，api 放HTTP与传输，integrations 放外部SDK适配，validators 放纯字段/组合校验，config 放配置。Settings、协议、异常和模型客户端不混入数据模型目录。

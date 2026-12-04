@@ -1,4 +1,4 @@
-"""LangGraph调度查询和检查子Agent，累积候选直到达到目标或尝试次数耗尽。"""
+"""LangGraph调度网页研究Agent，累积候选直到达到目标或尝试次数耗尽。"""
 
 import asyncio
 import logging
@@ -17,7 +17,7 @@ from langgraph.types import Command
 from openai import LengthFinishReasonError
 
 from diagnostics.operation_logging import log_operation, safe_error_location
-from domain.web.research_agents_contract import ResearchQueryAgentContract, ResearchReviewAgentContract
+from domain.web.research_agents_contract import WebResearchAgentContract
 from domain.web.research_candidate_merge import merge_research_candidates
 from domain.web.research_outcome import finalize_research
 from domain.web.research_decision import apply_research_decision
@@ -25,7 +25,6 @@ from domain.web.research_follow_links import select_followup_candidates
 from domain.web.provided_web_addresses import provided_web_candidates
 from models.web.research_contract import ResearchState
 from models.web.web_research_summary import WebFollowLink, WebPageExtraction, WebResearchSummary, WebSummaryPoint
-from agents.web.webpage_extraction_agent import WebpageExtractionAgent
 from agents.materials.material_summary_agent import MaterialSummaryAgent
 from domain.materials.material_summary_inputs import web_summary_points
 from domain.web.research_summary_mapping import to_web_research_summary
@@ -48,34 +47,30 @@ class PartialPageExtractionError(Exception):
 
 
 class WebResearchWorkflow:
-    """用LangGraph编排查询和检查，按目标数量收集初筛候选。
+    """用LangGraph编排网页Agent的搜索、检查和提炼，按目标收集候选。
 
     每次run创建新的ResearchState；图中节点接收状态、返回需要更新的字段。
     本类不读取环境变量、不创建模型或连接，也不负责关闭外层资源。
     搜索后逐页读取正式候选并整理正文；未验证事实或接入chat接口。
     """
 
-    def __init__(self, *, query_agent: ResearchQueryAgentContract, review_agent: ResearchReviewAgentContract,
-                 fetch_tool: BaseTool, webpage_extraction_agent: WebpageExtractionAgent,
+    def __init__(self, *, web_agent: WebResearchAgentContract,
+                 fetch_tool: BaseTool,
                  material_summary_agent: MaterialSummaryAgent,
                  target_count: int = 5, max_attempts: int = 6, max_pages: int = 15,
                  extraction_concurrency: int = 1) -> None:
         """创建图但不运行；调用run才会请求模型或搜索服务。
 
         Args:
-            query_agent: 提供search方法的查询子Agent，由它生成搜索词并执行工具。
-            review_agent: 提供review方法的检查子Agent，由它判断候选是否相关。
+            web_agent: 提供搜索、候选检查和单页提炼方法的网页研究Agent。
             fetch_tool: 已由宿主绑定网页读取器的工具；网络资源由宿主管理。
-            webpage_extraction_agent: 根据单篇已读正文提炼要点的Agent。
             target_count、max_attempts、max_pages: 宿主注入的默认目标和上限；run传值可覆盖。
             extraction_concurrency: 同一网页最多同时提炼的分段数，默认逐段处理。
         """
         if not 1 <= extraction_concurrency <= 3:
             raise ValueError("网页提炼并发数须为1至3。")
-        self._query_agent = query_agent
-        self._review_agent = review_agent
+        self._web_agent = web_agent
         self._fetch_tool = fetch_tool
-        self._webpage_extraction_agent = webpage_extraction_agent
         self._material_summary_agent = material_summary_agent
         self._target_count = target_count
         self._max_attempts = max_attempts
@@ -90,6 +85,7 @@ class WebResearchWorkflow:
         graph.add_node("summarize", self._summarize)
         graph.add_node("finalize", self._finalize)
         graph.add_node("ask", self._ask)
+        # 用户已提供网址时直接读取候选；没有候选时先生成搜索词。
         graph.add_conditional_edges(START, lambda state: "fetch" if state["accepted"] else "query")
         graph.add_edge("query", "review")
         # 路由函数直接返回目标节点名或END；无需额外的路径映射。
@@ -114,7 +110,7 @@ class WebResearchWorkflow:
         notify_progress("search")
         logger.info("event=research_search attempt=%d", state["attempt"] + 1)
         try:
-            query, candidates = await self._query_agent.search(
+            query, candidates = await self._web_agent.search(
                 question=state["question"], feedback=state["feedback"],
             )
         except ToolException:
@@ -140,7 +136,7 @@ class WebResearchWorkflow:
         # 节点每次只处理队首一批；返回后LangGraph会保存状态和下一节点。
         batch, remaining = state["review_batches"][0], state["review_batches"][1:]
         try:
-            review = await self._review_agent.review(question=state["question"], candidates=batch)
+            review = await self._web_agent.review(question=state["question"], candidates=batch)
         except (OpenAITimeoutError, TimeoutError):
             # 当前批次及后续批次均尚未完成；按编号去重，不能误称不相关。
             pending = {item["candidate_id"]: item for group in state["review_batches"] for item in group}
@@ -254,7 +250,7 @@ class WebResearchWorkflow:
             chunk = {**page, "candidate_id": candidate_id, "text": part_text, "returned_chars": len(part_text),
                      "segment_index": offset // 3000 + 1, "segment_count": total_chunks,
                      "links": page["links"] if offset == 0 else []}
-            part = await self._webpage_extraction_agent.extract_page(question=question, page=chunk)
+            part = await self._web_agent.extract_page(question=question, page=chunk)
             # 分段返回即可发送，后续 gather 仍按原文顺序收集最终要点。
             # 从检查到发布之间没有 await，同页并发分段只会发出一次预览。
             if part.points and not preview_sent and outline_preview.get() is not None:
@@ -310,6 +306,7 @@ class WebResearchWorkflow:
     @staticmethod
     def _after_fetch(state: ResearchState) -> Literal["query", "fetch", "summarize", "finalize"]:
         """仅有新要点时汇总；空要点、读取失败后继续处理其他候选。"""
+        # 网页处理发生不可继续的故障时立即结束，保留已取得的部分结果。
         if state["workflow_error_kind"]:
             return "finalize"
         if state["provided_urls_only"]:
@@ -317,10 +314,12 @@ class WebResearchWorkflow:
             if state["read_index"] < len(state["accepted"]) and state["read_index"] < state["max_pages"]:
                 return "fetch"
             if state["defer_user_question"]:
+                # 指定网页交由上层统一汇总时，本图读取完即可结束。
                 return "finalize"
             # 最后一页即使失败或没有要点，前面已经提炼的内容仍需汇总。
             if any(item["points"] for item in state["page_extractions"]):
                 return "summarize"
+            # 指定网页均无可用要点时直接结束，由报告解释读取结果。
             return "finalize"
         if state["defer_user_question"]:
             # 聊天工作流将在上层统一汇总，网页阶段按有要点的独立来源数控制收集。
@@ -515,6 +514,7 @@ class WebResearchWorkflow:
     @staticmethod
     def _after_finalize(state: ResearchState) -> str:
         """仅资料不足时暂停；模型故障与正常完成均直接结束。"""
+        # finalize 已生成问题才进入询问节点，其他状态不等待用户。
         return "ask" if state["waiting_question"] is not None else END
 
     def _ask(self, state: ResearchState) -> ResearchState:

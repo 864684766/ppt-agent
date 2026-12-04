@@ -11,7 +11,7 @@
 
 该提示词定义视觉观察规则。输出字段Schema由适配器根据TemplateVisualAnalysis动态附加，避免提示词与数据模型重复维护字段定义。正式子Agent提示词后续按任务增加。
 
-网页提炼使用两份提示词，由宿主注入 `WebpageExtractionAgent`：
+网页正文提炼使用两份提示词，由宿主注入 `WebResearchAgent`：
 
 | 文件 | 作用 |
 | --- | --- |

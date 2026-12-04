@@ -13,7 +13,7 @@ from api.chat.chat_response_builder import build_chat_response
 from api.transport.sse_encoder import encode_event
 from diagnostics.operation_logging import operation_scope, safe_error_location
 from models.chat.chat_request import ChatSubmission
-from workflows.materials.material_collection_workflow import PreviousMaterialTaskNotFound
+from workflows.materials.conversation_workflow import PreviousMaterialTaskNotFound
 from workflows.materials.outline_preview import outline_preview
 from models.materials.material_summary import MaterialInputPoint
 from models.outlines.presentation_outline import PresentationOutline
@@ -51,10 +51,10 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
             if submission.template_key:
                 progress("template")
             template = await read_chat_template(submission.template_key) if submission.template_key else None
-            workflow = await request.app.state.web_research_runtime.get_material_workflow()
+            workflow = await request.app.state.material_agent_runtime.get_conversation_workflow()
             # 只为当前SSE请求注册回调；不影响并发请求，也不记录推理正文。
             callbacks = None
-            if request.app.state.web_research_runtime.show_thinking:
+            if request.app.state.material_agent_runtime.show_thinking:
                 callbacks = [ReasoningStreamHandler(lambda run_id, text: queue.put_nowait(
                     ("thinking", {"task_id": task_id, "run_id": run_id, "text": text})))]
             attachment = submission.attachment
