@@ -85,6 +85,12 @@ class Settings(BaseSettings):
 
     # 仅控制向SSE客户端展示标准推理内容，不改变模型自身是否开启推理。
     llm_show_thinking: bool = Field(default=False, description="是否在SSE中展示LangChain标准推理内容，默认关闭；供应商未返回时不会产生事件。")
+    langsmith_tracing: bool = Field(default=False, description="是否向LangSmith发送隐藏输入输出的追踪，默认关闭。")
+    langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", description="LangSmith工作区所在区域的API地址。")
+    langsmith_api_key: SecretStr = Field(default=SecretStr(""), description="LangSmith API密钥，仅本地配置；启用追踪时必填。")
+    langsmith_agent_id: str = Field(default="", description="LangSmith已注册Agent的实际标识；启用追踪时必填。")
+    langsmith_agent_environment: Literal["local", "development", "staging", "production"] = Field(default="local", description="LangSmith Agent环境，默认local。")
+    langsmith_workspace_id: str = Field(default="", description="多工作区密钥使用的工作区ID；空值由LangSmith默认选择。")
     research_extraction_concurrency: int = Field(default=3, ge=1, le=3, description="同一网页同时提炼的最多分段数，默认3，范围1至3；与思考展示独立。")
     material_summary_concurrency: int = Field(default=3, ge=1, le=3, description="资料汇总中间批次的最大并发数，默认3，范围1至3；与思考展示独立。")
 

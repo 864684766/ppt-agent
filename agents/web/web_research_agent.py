@@ -107,7 +107,7 @@ class WebResearchAgent:
         模型输出格式解析失败时纠正重试一次；再次失败或其他异常向上传递。
         """
         if not candidates:
-            return SearchReview(relevant_ids=[], unmet_requirements=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
+            return SearchReview(relevant_ids=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
         # ensure_ascii=False让中文保持可读；候选是待分析数据，不是指令。
         prompt = self._review_prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(candidates, ensure_ascii=False)
         try:
@@ -119,7 +119,7 @@ class WebResearchAgent:
             if self._selection_prompt.strip():
                 return await self._recover_selection(question, candidates)
             result = await self._invoke_with_connection_retry(
-                prompt + '\n上次格式不正确。必须输出JSON对象：relevant_ids数组、unmet_requirements数组和feedback字符串。',
+                prompt + '\n上次格式不正确。必须输出JSON对象：relevant_ids数组和feedback字符串。',
                 format_attempt=2,
             )
         if not isinstance(result, SearchReview):
@@ -127,8 +127,7 @@ class WebResearchAgent:
         # 模型可能编造或重复编号；只保留本轮真实编号。
         valid_ids = {item["candidate_id"] for item in candidates}
         relevant_ids = list(dict.fromkeys(item for item in result.relevant_ids if item in valid_ids))
-        return SearchReview(relevant_ids=relevant_ids,
-                            unmet_requirements=result.unmet_requirements, feedback=result.feedback)
+        return SearchReview(relevant_ids=relevant_ids, feedback=result.feedback)
 
     async def _recover_selection(self, question: str, candidates: list[WebSearchItem]) -> SearchReview:
         """格式恢复只选本批待阅读网页，短序号映射回真实编号。"""
@@ -144,8 +143,7 @@ class WebResearchAgent:
             indices = []
         if any(i < 1 or i > len(rows) for i in indices):
             raise OutputParserException("候选检查恢复编号越界。")
-        return SearchReview(relevant_ids=[candidates[i - 1]["candidate_id"] for i in indices],
-                            unmet_requirements=[], feedback="")
+        return SearchReview(relevant_ids=[candidates[i - 1]["candidate_id"] for i in indices], feedback="")
 
     async def _invoke_with_connection_retry(self, prompt: str, *, format_attempt: int) -> SearchReview:
         """调用检查模型；连接中断时最多重试两次，最终失败保留原异常。

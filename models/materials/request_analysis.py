@@ -16,10 +16,21 @@ class RequestAnalysis(BaseModel):
     schedule_kind: Literal["week", "day", "phases", "none"] | None = Field(default=None, description="本轮交付的行动计划形式：一周、一天、其他周期或阶段、普通介绍。省略时按明确措辞兼容旧计划。")
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
     source_mode: Literal["file", "web", "both", "existing", "skill", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料、领域技能，或尚不能确定。")
-    execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(description="单一来源、两者并行、先文件后网页或尚不能确定。")
-    needs_clarification: bool = Field(description="是否缺少开始处理所必需的信息。")
+    execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(default="single", description="单一来源、两者并行、先文件后网页或尚不能确定；单一来源由程序补全。")
     clarification: str | None = Field(description="需要用户回答的问题；不需要询问时为null。")
-    reason: str = Field(min_length=1, max_length=500, description="对计划或询问的简短解释，不包含模型推理过程。")
+
+    @model_validator(mode="before")
+    @classmethod
+    def fill_execution_order(cls, value: object) -> object:
+        """单一来源和待澄清的顺序可以确定；双来源仍需模型判断。"""
+        if not isinstance(value, dict) or "execution_order" in value:
+            return value
+        source_mode = value.get("source_mode")
+        if source_mode in {"file", "web", "existing", "skill"}:
+            return {**value, "execution_order": "single"}
+        if source_mode == "undetermined":
+            return {**value, "execution_order": "undetermined"}
+        return value
 
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
@@ -30,9 +41,9 @@ class RequestAnalysis(BaseModel):
                  "undetermined": {"undetermined"}}
         if self.execution_order not in valid[self.source_mode]:
             raise ValueError("资料来源与执行顺序不匹配。")
-        if self.needs_clarification != bool(self.clarification and self.clarification.strip()):
-            raise ValueError("询问标记与询问内容不一致。")
-        if self.source_mode == "undetermined" and not self.needs_clarification:
+        if self.clarification is not None and not self.clarification.strip():
+            raise ValueError("澄清问题不能是空白。")
+        if self.source_mode == "undetermined" and not self.clarification:
             raise ValueError("来源未确定时必须询问。")
         return self
 

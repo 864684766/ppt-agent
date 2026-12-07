@@ -179,8 +179,8 @@ class ConversationWorkflow:
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
-        if plan.needs_clarification:
-            question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": plan.reason,
+        if plan.clarification:
+            question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
                         "options": [], "allow_free_text": True}
             return {"analysis": data, "status": "awaiting_user", "message": "需要补充需求。",
                     "question_kind": "clarification", "waiting_question": question}

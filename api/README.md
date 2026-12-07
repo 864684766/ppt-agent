@@ -17,3 +17,5 @@ API 层负责 HTTP 接入、传输及运行资源的组装；资料规则和模�
 `main.py` 在服务生命周期启动时调用 [material_agent_runtime.py](chat/material_agent_runtime.py)，组装固定资料 Agent 和网页、资料工作流，并分别创建模型、搜索及网页读取的 HTTP 客户端。客户端由运行时持有和关闭，业务适配器借用；创建组件不发送模型或搜索请求。配置或提示词无效时服务启动失败，已创建客户端会关闭。服务关闭时关闭客户端并丢弃进程内检查点。
 
 对话流程由 `ConversationWorkflow` 分析意图并选择资料分支；`MaterialCollectionWorkflow` 只负责本轮附件的提炼及结果转换。两者在初始化时组装，分流和可组合来源的进一步调整尚未完成。
+
+LangSmith 追踪默认关闭。启用时在本机 `.env` 或系统环境设置 `LANGSMITH_TRACING=true`、`LANGSMITH_API_KEY` 和已注册的 `LANGSMITH_AGENT_ID`，按工作区配置区域地址和环境。HTTP 请求内启用追踪，客户端隐藏输入输出；运行名称、元数据和异常可能仍包含运行信息，需在实际环境核查。关闭服务时尝试刷新追踪；token 数依赖模型供应商返回，真实平台显示尚未验证。

@@ -26,8 +26,6 @@ class SearchReview(BaseModel):
 
     # 必填；无合适候选时为[]。工作流会再次检查ID是否属于本轮候选。
     relevant_ids: list[str] = Field(description="标题或摘要与主题或背景相关，且未明显违反用户明确限制的候选编号；无法确认时仍需读取核对。")
-    # 记录当前批次尚未满足的要求；不是对整个互联网的结论。
-    unmet_requirements: list[str] = Field(description="本轮候选未满足的用户明确要求；没有时为空数组。")
     # 必填；用于下轮改词，工作流会截取前300个字符避免输入持续变长。
     feedback: str = Field(default="", description="下一轮搜索建议，可省略。输出给工作流时始终为字符串。")
 

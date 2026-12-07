@@ -95,7 +95,7 @@ uv run --locked python -m pytest tests/test_search_web.py -s -q
 SearXNG接口依据：[官方Search API](https://docs.searxng.org/dev/search_api.html)。latest镜像内容可能变化；本轮验证的是现有服务的接口行为，未读取服务器镜像digest。
 
 
-SearchReview的unmet_requirements说明本轮信息中尚未确认的要求；图按完整URL累计相关候选。
+SearchReview包含相关候选编号与搜索反馈；图按完整URL累计相关候选。
 
 ### 分批检查
 

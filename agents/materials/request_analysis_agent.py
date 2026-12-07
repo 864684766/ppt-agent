@@ -87,7 +87,7 @@ class RequestAnalysisAgent:
                 raise ValueError("模型未返回有效需求分析计划。")
             if result.source_mode == "skill":
                 raise ValueError("技能不在本轮可选择的目录内。")
-            if not has_file and result.source_mode in {"file", "both"} and not result.needs_clarification:
+            if not has_file and result.source_mode in {"file", "both"} and not result.clarification:
                 raise ValueError("计划需要未提供的文件。")
             if result.source_mode == "existing" and (not previous_points or has_file):
                 raise ValueError("本轮无法仅使用历史资料。")
@@ -127,8 +127,7 @@ class RequestAnalysisAgent:
         if choice.skill_id not in candidates:
             raise ValueError("技能不在本轮目录中。")
         return RequestAnalysis(source_mode="skill", skill_id=choice.skill_id, schedule_kind=choice.schedule_kind,
-                               execution_order="single", needs_clarification=False, clarification=None,
-                               reason=f"按 {choice.skill_id} 准备大纲内容。")
+                               execution_order="single", clarification=None)
 
     @log_operation("agent.workspace_intent")
     async def workspace_intent(self, message: str) -> WorkspaceIntent:
@@ -179,12 +178,11 @@ class RequestAnalysisAgent:
         lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip() != "```"]
         if len(lines) >= 2 and lines[-2] == "ask":
             return RequestAnalysis(source_mode="undetermined", execution_order="undetermined",
-                needs_clarification=True, clarification=lines[-1], reason="需要补充处理条件。")
+                clarification=lines[-1])
         choice = lines[-1].strip("`* ") if lines else ""
         orders = {"existing": "single", "web": "single", "file": "single",
                   "parallel": "parallel", "file_then_web": "file_then_web"}
         if choice not in orders:
             raise ValueError("恢复结果未选择有效资料来源。")
         return RequestAnalysis.model_validate({"source_mode": "both" if choice in {"parallel", "file_then_web"} else choice,
-            "execution_order": orders[choice], "needs_clarification": False, "clarification": None,
-            "reason": "已根据资料和本轮要求选择来源。"})
+            "execution_order": orders[choice], "clarification": None})
