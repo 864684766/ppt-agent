@@ -158,15 +158,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           update((turn) => ({ ...turn, result, running: false }))
           setNotice(result.notice)
           if (result.outline) {
-            const kind = result.analysis?.plan?.schedule_kind
-            let nextOutline: Outline
-            if (kind && kind !== 'none' && !result.outline_error) {
-              // 编排可以反复引用同一来源。后端追加时最后一页是新计划，保留手工编辑的旧页。
-              const pages = result.outline.slides
-              nextOutline = previousOutline && pages.length > 1
-                ? insertAddedPages(previousOutline, [pages[pages.length - 1]])
-                : result.outline
-            } else nextOutline = mergeOutline(previousOutline, result.outline, deletedPoints.current)
+            const nextOutline = mergeOutline(previousOutline, result.outline, deletedPoints.current)
             setOutline(nextOutline)
             if (previousOutline && nextOutline.slides.length > previousOutline.slides.length) syncNewPages(previousOutline, nextOutline)
             setDraft(Boolean(result.outline_error))

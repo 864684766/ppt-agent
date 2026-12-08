@@ -126,7 +126,7 @@ class RequestAnalysisAgent:
             return None
         if choice.skill_id not in candidates:
             raise ValueError("技能不在本轮目录中。")
-        return RequestAnalysis(source_mode="skill", skill_id=choice.skill_id, schedule_kind=choice.schedule_kind,
+        return RequestAnalysis(source_mode="skill", skill_id=choice.skill_id,
                                execution_order="single", clarification=None)
 
     @log_operation("agent.workspace_intent")

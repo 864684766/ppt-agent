@@ -21,7 +21,6 @@ from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from domain.materials.material_outline_draft import draft_from_material_points
 from domain.presentations.visual_data import visual_kind
-from domain.materials.weekly_plan import explicit_schedule_kind
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 from models.materials.material_summary import MaterialMergedPoint, MaterialReference, MaterialSummary
 from domain.materials.material_summary_inputs import file_summary_points, web_summary_points
@@ -92,41 +91,10 @@ class ConversationWorkflow:
         if (await self._graph.aget_state(config)).values:
             raise ValueError("任务编号已存在。")
         previous = await self._previous_materials(previous_task_id) if previous_task_id else {}
-        file_sources = dict(previous.get("file_sources", {}))
-        source_id = None
-        if file_name is not None:
-            source_id = "uploaded_file" if not file_sources else f"uploaded_file_{thread_id}"
-            file_sources[source_id] = file_name
-        state: MaterialCollectionState = {
-            # 当前需求和意图分析结果。
-            "question": question,
-            "allow_web": allow_web,
-            "analysis": None,
-            "question_kind": None,
-            "use_current": False,
-            # 续轮继承的资料与本轮文件标识。
-            "prior_topic": previous.get("prior_topic", ""),
-            "prior_inputs": previous.get("prior_inputs", []),
-            "prior_outline": previous.get("prior_outline"),
-            "prior_pages": previous.get("prior_pages", []),
-            "file_sources": file_sources,
-            "file_source_id": source_id,
-            "file_name": file_name,
-            "file_content": file_content,
-            # 本轮收集、汇总和最终交互状态。
-            "target_count": self._target_count,
-            "web": None,
-            "file": None,
-            "skill_inputs": [],
-            "summary_inputs": [],
-            "summary": None,
-            "outline": None,
-            "outline_error": None,
-            "status": "running",
-            "message": "",
-            "report": None,
-            "waiting_question": None,
-        }
+        state = self._initialize_state(
+            thread_id=thread_id, question=question, file_name=file_name, file_content=file_content,
+            allow_web=allow_web, previous_materials=previous,
+        )
         try:
             # 复制图的返回状态，避免清理内部字段时修改图返回的原对象。
             # LangGraph 的泛型存根未保留此图的 TypedDict 输入类型。
@@ -148,15 +116,67 @@ class ConversationWorkflow:
         result["file_content"] = None
         return cast(MaterialCollectionState, result)
 
+    def _initialize_state(self, *, thread_id: str, question: str, file_name: str | None,
+                          file_content: bytes | None, allow_web: bool | None,
+                          previous_materials: dict) -> MaterialCollectionState:
+        """构造本轮初始状态；复制来源映射，避免修改上一轮检查点。"""
+        file_sources = dict(previous_materials.get("file_sources", {}))
+        source_id = None
+        if file_name is not None:
+            source_id = "uploaded_file" if not file_sources else f"uploaded_file_{thread_id}"
+            file_sources[source_id] = file_name
+        return {
+            # 当前需求和意图分析结果。
+            "question": question,
+            "allow_web": allow_web,
+            "analysis": None,
+            "question_kind": None,
+            "use_current": False,
+            # 续轮继承的资料与本轮文件标识。
+            "prior_topic": previous_materials.get("prior_topic", ""),
+            "prior_inputs": previous_materials.get("prior_inputs", []),
+            "prior_outline": previous_materials.get("prior_outline"),
+            "prior_pages": previous_materials.get("prior_pages", []),
+            "file_sources": file_sources,
+            "file_source_id": source_id,
+            "file_name": file_name,
+            "file_content": file_content,
+            # 本轮收集、汇总和最终交互状态。
+            "target_count": self._target_count,
+            "web": None,
+            "file": None,
+            "skill_inputs": [],
+            "summary_inputs": [],
+            "summary": None,
+            "outline": None,
+            "outline_error": None,
+            "status": "running",
+            "message": "",
+            "report": None,
+            "waiting_question": None,
+        }
     async def _previous_materials(self, task_id: str) -> dict:
-        """从检查点复制资料。等待澄清或补充的轮次也可以接收新一轮消息。"""
+        """读取上一轮检查点，选出新一轮可沿用的主题、要点、大纲和来源。
+
+        task_id是上一轮的工作流编号，检查点只存在于当前工作流实例的内存中。
+        上一轮不存在或状态不能续接时抛出PreviousMaterialTaskNotFound。
+        """
+        # aget_state按thread_id读取该任务最近保存的检查点；它不会重新执行上一轮。
         snapshot = await self._graph.aget_state({"configurable": {"thread_id": task_id}})
+        # values是检查点中的状态字典；不存在的任务通常得到空字典。
         previous = snapshot.values
+        # 已完成、中断或等待用户的轮次可以作为新一轮的资料起点；运行中等状态不能续接。
         if previous.get("status") not in {"completed", "interrupted", "awaiting_user"}:
             raise PreviousMaterialTaskNotFound
+        # 先用更早轮次继承来的网页建立“网页编号 -> 页面元数据”的字典。
+        # 字典键唯一，方便下一步按同一编号覆盖；这里保存的不是网页正文。
         pages = {page["candidate_id"]: page for page in previous.get("prior_pages", [])}
+        # 再加入上一轮新读取的网页。相同编号以较新的一轮为准；没有网页结果时使用空字典。
         pages.update({page["candidate_id"]: page for page in (previous.get("web") or {}).get("pages", [])})
+        # 已有原始主题时继续沿用；上一轮是首轮时，它的question就是最初主题。
         topic = previous.get("prior_topic") or previous["question"]
+        # 优先继承上一轮生成的汇总输入和大纲；为空时回退到它继承的旧资料。
+        # values()取出合并后的页面并转回列表；文件来源映射用于之后定位文件块。
         return {"prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
                 "prior_outline": previous.get("outline") or previous.get("prior_outline"),
                 "prior_pages": list(pages.values()), "file_sources": previous.get("file_sources", {})}
@@ -272,9 +292,8 @@ class ConversationWorkflow:
             if self._read_skill is None:
                 raise ValueError("缺少技能读取工具。")
             skill = await self._read_skill.ainvoke({"skill_id": skill_id})
-            kind = plan.get("schedule_kind") or explicit_schedule_kind(state["question"])
             first_turn = not (state["prior_inputs"] or state["prior_outline"] or state["prior_topic"])
-            if first_turn and kind == "none" and not visual_kind(state["question"]):
+            if first_turn and not visual_kind(state["question"]):
                 return await self._skill_first_outline(self._turn_question(state), skill["content"], skill_id)
             notes = await self._summary.prepare_skill_notes(self._turn_question(state), skill["content"])
             inputs = [{"point_id": f"skill:{skill_id}:{i}", "content": note,
@@ -330,12 +349,6 @@ class ConversationWorkflow:
             return self._empty_points_result(state, file)
         notify_progress("summarize")
         publish_outline_preview(points)
-        plan = (state.get("analysis") or {}).get("plan") or {}
-        kind = plan.get("schedule_kind") or explicit_schedule_kind(state["question"])
-        if kind != "none":
-            plan = {**plan, "schedule_kind": kind}
-            result = await self._schedule_outline(state, points, partial_inputs, kind)
-            return {**result, "analysis": {**state["analysis"], "plan": plan}}
         try:
             summary = await self._summary.summarize(question=self._turn_question(state), points=points,
                 final=True, target_count=self._source_target(state), use_current=state["use_current"])
@@ -383,33 +396,6 @@ class ConversationWorkflow:
                     "outline_error": code, "summary_inputs": inputs}
         return {"summary": draft.model_dump(exclude={"outline"}), "outline": draft.outline.model_dump(),
                 "outline_error": code, "summary_inputs": inputs}
-
-    async def _schedule_outline(self, state: MaterialCollectionState, points: list[MaterialInputPoint], inputs: list[dict], kind: str) -> dict:
-        """追加时复用前版页面。失败保留资料并说明周计划仍未生成。"""
-        previous = state.get("prior_outline")
-        append = any(word in state["question"] for word in ("追加", "加上", "补充", "增加", "添加"))
-        base = PresentationOutline.model_validate(previous) if previous and append else None
-        if append and not base and state["prior_inputs"]:
-            old = [MaterialInputPoint.model_validate(p) for p in state["prior_inputs"]]
-            base = draft_from_material_points(old).outline
-        try:
-            slide = await self._summary.schedule_plan(self._turn_question(state), points, kind)
-            outline = PresentationOutline(title=base.title if base else slide.title,
-                                          slides=[*(base.slides if base else []), slide])
-        except Exception as error:
-            logger.error("event=weekly_plan_failed error_location=%s", safe_error_location(error))
-            cause = "模型等待超时" if isinstance(error, (TimeoutError, OpenAITimeoutError)) else "未取得可用的行动安排"
-            fallback = draft_from_material_points(points)
-            saved = base or fallback.outline
-            if base:
-                fallback.points = [MaterialMergedPoint(content=b.content, point_ids=b.point_ids)
-                                   for page in base.slides for b in page.bullets]
-            return {"status": "interrupted", "message": f"行动计划未生成（{cause}），已保留可用资料。",
-                    "outline_error": "weekly_plan_failed" if kind == "week" else "schedule_failed", "summary_inputs": inputs,
-                    "summary": fallback.model_dump(exclude={"outline"}), "outline": saved.model_dump() if saved else None}
-        merged = [MaterialMergedPoint(content=b.content, point_ids=b.point_ids) for s in outline.slides for b in s.bullets]
-        return {"outline": outline.model_dump(), "summary": MaterialSummary(points=merged, issues=[]).model_dump(exclude={"outline"}),
-                "summary_inputs": inputs, "outline_error": None}
 
     @staticmethod
     def _collected_points(state: MaterialCollectionState, file: FileExtraction | None) -> list[MaterialInputPoint]:
@@ -507,8 +493,6 @@ class ConversationWorkflow:
     def _finalize_outline(state: MaterialCollectionState, report: dict) -> dict:
         """区分正常大纲、模型回退草稿和未完成的行动计划。"""
         outline_error = state["outline_error"]
-        if outline_error in {"weekly_plan_failed", "schedule_failed"}:
-            return {"status": "interrupted", "message": state["message"], "report": report, "waiting_question": None}
         if outline_error:
             reason = {"model_timeout": "超时", "model_connection": "连接失败",
                       "output_too_long": "输出超限"}.get(outline_error, "失败")

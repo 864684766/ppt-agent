@@ -249,9 +249,7 @@ SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文�
 
 续轮需求分析可选择 existing/single，使用已继承要点直接生成新版大纲。需求分析仅查看前八条要点各最多三百字符和总条数；汇总仍使用完整要点。JSON 解析失败时再请求一次简短来源选择，仍需验证文件及联网约束。
 
-明确要求每周计划时由已有汇总 Agent 编排周一至周日的示例行动，校验日期和引用后返回标准 outline.slides。图状态 prior_outline（可空字典）在当前进程复制前版大纲；明确追加时保留前页。编排失败标记 weekly_plan_failed，不能将普通资料草稿称为计划。
 
-每周计划失败时 SSE result 返回 interrupted、weekly_plan_failed 和可用大纲。前端保留当前大纲视图并显示原因。欢迎语只在新会话尚无消息时显示。
 
 PresentationBuildRequest 和 PresentationBuildResponse 在 models/presentations/presentation_build_request.py 定义，分别由大纲编辑前端提交、构建路由创建并公开返回。
 

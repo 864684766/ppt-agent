@@ -51,7 +51,7 @@ class WebResearchWorkflow:
 
     每次run创建新的ResearchState；图中节点接收状态、返回需要更新的字段。
     本类不读取环境变量、不创建模型或连接，也不负责关闭外层资源。
-    搜索后逐页读取正式候选并整理正文；未验证事实或接入chat接口。
+    搜索后逐页读取正式候选并整理正文；已由对话资料流程调用，不验证事实。
     """
 
     def __init__(self, *, web_agent: WebResearchAgentContract,
@@ -192,25 +192,38 @@ class WebResearchWorkflow:
         return "finalize"
 
     async def _fetch(self, state: ResearchState) -> dict[str, Any]:
-        """读取一条正式候选；每次节点完成后检查点记录进度和结果。"""
+        """读取并提炼当前候选，返回需要合并到图状态的字段。
+
+        read_index指向下一条待读候选；网页成功、读取失败或重复时会前移，
+        分段提炼失败时则保留当前下标并标记中断。节点不把原始正文写入状态，
+        只保存网页元数据、提炼要点和读取失败信息，供后续汇总与报告使用。
+        """
         notify_progress("read_webpage")
+        # accepted是待处理候选队列；下标由上一个节点或上次读取更新。
         candidate = state["accepted"][state["read_index"]]
         try:
+            # ainvoke执行已注入的网页读取工具；max_chars限制返回的正文字符数。
+            # 读取器本身的下载上限、超时和连接资源由外层配置与管理。
             page = await self._fetch_tool.ainvoke({"url": candidate["url"], "max_chars": 50000})
         except ToolException as error:
+            # 可处理的读取失败占用一次读取名额；记录原因并前移，后续还能尝试其他候选。
             logger.warning("event=research_page_failed")
             failure = {"candidate_id": candidate["candidate_id"], "url": candidate["url"], "reason": str(error)}
             return {"read_index": state["read_index"] + 1, "read_failures": [*state["read_failures"], failure], "needs_summary": False}
         if not page["text"].strip():
+            # 请求成功不代表提取到了正文：空正文按读取失败记录，不调用提炼模型。
             failure = {"candidate_id": candidate["candidate_id"], "url": candidate["url"], "reason": "网页未提取到正文。"}
             return {"read_index": state["read_index"] + 1, "read_failures": [*state["read_failures"], failure], "needs_summary": False}
         # 只保存正文指纹用于精确去重，不把原文写入图状态或检查点。
         digest = sha256(page["text"].encode("utf-8")).hexdigest()
+        # 最终地址相同或本次返回的正文完全相同时跳过，避免重复提炼和重复计数。
+        # 指纹只比较本次返回文本，不判断措辞不同的网页是否语义重复。
         if any(old["final_url"] == page["final_url"] or old["text_hash"] == digest for old in state["pages"]):
             logger.info("event=research_page_duplicate")
             return {"read_index": state["read_index"] + 1, "needs_summary": False}
         # 此模型调用只接收当前网页；成功后只保存提炼要点和必要的网页元数据。
         notify_progress("extract")
+        # 元数据保留地址、标题、截断情况和读取统计，供去重、来源展示及报告使用。
         metadata = {key: page[key] for key in ("requested_url", "final_url", "title", "truncated",
                     "returned_chars", "extracted_chars", "fetched_at")}
         metadata.update(candidate_id=candidate["candidate_id"], text_hash=digest)
@@ -218,16 +231,19 @@ class WebResearchWorkflow:
             extraction = await self._extract_page_chunks(question=state["question"], candidate_id=candidate["candidate_id"], page=page)
         except PartialPageExtractionError as error:
             # 保存已完成分段并标记中断，后续不能将它们当成完整网页汇总。
+            # 此处不前移read_index；失败类型由后续路由和报告说明。
             return {"pages": [*state["pages"], metadata], "page_extractions": [*state["page_extractions"], {
                 "candidate_id": candidate["candidate_id"], "title": page["title"], "url": page["final_url"],
                 "truncated": page["truncated"], "points": [point.model_dump() for point in error.extraction.points]}],
                 "workflow_error_stage": "fetch", "workflow_error_kind": error.kind, "needs_summary": False}
+        # 模型只建议可能跟进的链接；此处还会筛选同站链接并按URL去重，不立即读取。
         extra = select_followup_candidates(page=page, follow_links=extraction.follow_links,
                                            accepted=state["accepted"])
         logger.info("event=research_page_read count=%d truncated=%s points=%d", state["read_index"] + 1,
                     page["truncated"], len(extraction.points))
         if not extraction.points:
             logger.info("event=research_summary_skipped reason=no_new_points")
+        # 返回新列表而不是修改传入状态；LangGraph用这些字段更新节点检查点。
         return {"read_index": state["read_index"] + 1, "pages": [*state["pages"], metadata],
                 # 空要点不能改变累计汇总；仍保留页面、截断标记和跟进链接。
                 "accepted": [*state["accepted"], *extra], "needs_summary": bool(extraction.points),
@@ -241,12 +257,15 @@ class WebResearchWorkflow:
         points: list[WebSummaryPoint] = []
         links: list[WebFollowLink] = []
         text = page["text"]
+        # 按字符数向上取整得到段数；这里不是按模型token精确分割。
         total_chunks = (len(text) + 2999) // 3000
         preview_sent = False
 
         async def extract(offset: int) -> WebPageExtraction:
+            # 内层异步函数共享外层标记，用于控制当前网页只发一次预览。
             nonlocal preview_sent
             part_text = text[offset:offset + 3000]
+            # 每段沿用页面元数据和来源编号；仅首段携带链接，避免重复选择同一批链接。
             chunk = {**page, "candidate_id": candidate_id, "text": part_text, "returned_chars": len(part_text),
                      "segment_index": offset // 3000 + 1, "segment_count": total_chunks,
                      "links": page["links"] if offset == 0 else []}
@@ -270,12 +289,14 @@ class WebResearchWorkflow:
             # 分组启动请求。当前组失败后保留已完成分段，后续组不再启动。
             results = await asyncio.gather(*(extract(index * 3000) for index in range(start, stop)),
                                            return_exceptions=True)
+            # gather按传入顺序返回结果；同组某段失败时仍保留其他已经成功的分段。
             failure: tuple[int, Exception] | None = None
             for index, part in enumerate(results, start + 1):
                 if isinstance(part, Exception):
                     if failure is None:
                         failure = (index, part)
                 elif isinstance(part, BaseException):
+                    # 取消等非普通异常继续传播，不能转换为网页处理失败。
                     raise part
                 else:
                     points.extend(part.points)
@@ -339,6 +360,7 @@ class WebResearchWorkflow:
         """根据累计单页要点判断充分性；绝不再次发送原网页正文。"""
         notify_progress("summarize")
         try:
+            # 将网页编号转换为通用要点引用；汇总结果再映射回网页编号。
             points = web_summary_points(extractions=state["page_extractions"])
             result = await self._material_summary_agent.summarize(question=state["question"], points=points)
             summary = to_web_research_summary(result, points)
@@ -346,6 +368,7 @@ class WebResearchWorkflow:
             # 不覆盖上一次成功汇总或最新单页提炼；本次检查未完成，不判断资料是否充分。
             logger.warning("event=research_summary_length_interrupted page_count=%d", len(state["page_extractions"]))
             return {"summary_length_exceeded": True, "needs_summary": False}
+        # 只统计实际被汇总要点引用的不同网页，数量不是来源可信度的证明。
         used = {candidate_id for point in summary.points for candidate_id in point.candidate_ids}
         # 问题也用于下一轮搜索方向；报告仍不展示这个内部反馈字符串。
         feedback = [*summary.gaps, *(issue.message for issue in summary.issues)]
