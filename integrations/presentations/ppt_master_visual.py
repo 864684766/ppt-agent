@@ -7,6 +7,13 @@ from integrations.presentations.template_text_layout import fill_page
 
 
 def write_visual(path, destination, title, visual, scripts):
+    """以 path 参考页生成视觉页面 SVG，写入 destination。
+
+    title 是页面标题，visual 提供展示类型及结构化数据，scripts 是技能脚本目录。
+    列表复用文字排版；表格和图表写入供技能导出的原生对象数据。
+    解析、绘制或文件写入失败时异常向上传播。
+    """
+    # 禁止 XML 外部实体和网络访问；viewBox 提供页面的坐标范围。
     tree = etree.parse(path, etree.XMLParser(resolve_entities=False,no_network=True))
     root = tree.getroot()
     _, _, w, h = map(float,root.get("viewBox").split())
@@ -45,6 +52,7 @@ def write_visual(path, destination, title, visual, scripts):
     node = etree.SubElement(parent,SVG+"text",x=str(tx+4),y=str(ty+th*.5+size*.32), **style)
     node.set("font-size",str(size))
     node.text = title
+    # 将表格或图表数据写到 SVG metadata，导出时由技能创建对应原生对象。
     is_table=visual.kind=="table"
     group=etree.SubElement(root,SVG+"g",id="slide-data")
     group.set("data-pptx-replace-with","table" if is_table else "chart")
@@ -59,6 +67,7 @@ def write_visual(path, destination, title, visual, scripts):
     # 常规图表的 SVG 视图也复用技能自己的绘制函数。
     preview=None
     if not is_table:
+        # run_path 加载技能脚本并取得绘图函数；此处用于生成 SVG 预览。
         render=runpy.run_path(str(scripts/"pptx_to_svg/normalized_chart_svg.py"))["render_normalized_chart_svg"]
         preview=render(payload,[])
     if preview:

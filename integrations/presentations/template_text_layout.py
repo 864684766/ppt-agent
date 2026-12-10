@@ -5,7 +5,11 @@ from integrations.presentations.ppt_master_svg_edits import SVG
 
 
 def fill_page(path, destination, title, lines):
-    """优先沿用模板本页可编辑文字的位置和颜色，缺少足够空间时补充横排文字。"""
+    """将 title 和 lines 写入 path 参考页，并保存到 destination。
+
+    优先沿用本页文字框的位置和颜色，空间不足时补充横排文字；解析或写入失败向上传播。
+    """
+    # 只解析文件本身，不加载 XML 外部实体；viewBox 用作页面坐标范围。
     tree = etree.parse(path, etree.XMLParser(resolve_entities=False, no_network=True))
     root = tree.getroot()
     _, _, width, height = map(float, root.get("viewBox").split())
@@ -19,6 +23,7 @@ def fill_page(path, destination, title, lines):
             slots.append((parent, x, y, w, h, {key: node.get(key) for key in ("fill", "font-family", "font-weight", "font-style") if node.get(key)}))
         # 移除模板示例文案，同时保留原生图形及背景。
         node.getparent().remove(node)
+    # 近似按从上到下、从左到右排列可用文字区域，供标题和正文依次选择。
     slots.sort(key=lambda slot: (round(slot[2] / 12), slot[1]))
     used = set()
     occupied = []

@@ -4,6 +4,7 @@ from models.outlines.presentation_outline import OutlineSlide
 
 
 def bookend_pages(outline):
+    """复制 outline 的页面列表，缺少封面或结尾时补充，返回新的页面列表。"""
     pages = list(outline.slides)
     if not any(p.role == "cover" for p in pages):
         pages.insert(0, OutlineSlide(role="cover", title=outline.title, bullets=[]))
@@ -13,7 +14,10 @@ def bookend_pages(outline):
 
 
 def extract_highlights(page):
-    """短要点直接展示；超长文案取前中后代表要点，以完整分句为边界。"""
+    """从大纲页面 page 提取放映短句并返回列表，不修改原要点。
+
+    短要点直接展示；要点较多时选取代表项，长文尽量沿分句边界截取。
+    """
     items = page.bullets
     substantive = [b for b in items if not re.match(r"(文章将全书|该文为|本段收录|该页仅提及)", b.content)]
     if substantive:
