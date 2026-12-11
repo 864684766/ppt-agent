@@ -106,7 +106,6 @@ class MaterialAgentRuntime:
             prompt=(prompt_directory / "materials/material_summary.md").read_text(encoding="utf-8"),
             retry_prompt=(prompt_directory / "materials/material_summary_retry.md").read_text(encoding="utf-8"),
             output_tokens=self._settings.llm_max_tokens,
-            timeout_seconds=self._settings.llm_timeout_seconds,
             batch_concurrency=self._settings.material_summary_concurrency,
         )
         return request_agent, web_agent, file_agent, summary_agent

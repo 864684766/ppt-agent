@@ -10,6 +10,7 @@ from fastapi import Request
 from api.chat.chat_response_builder import build_chat_response
 from api.transport.sse_encoder import encode_event
 from diagnostics.operation_logging import operation_scope, safe_error_location
+from domain.materials.outline_stream import outline_stream
 from models.chat.chat_request import ChatSubmission
 from workflows.materials.conversation_workflow import PreviousMaterialTaskNotFound
 from workflows.materials.outline_preview import outline_preview
@@ -42,9 +43,16 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                                             "summary_inputs": [point.model_dump(mode="json") for point in points]}))
         logger.info("event=outline_draft_queued task_id=%s point_count=%d", task_id, len(points))
 
+    def publish_streamed_outline(outline: PresentationOutline) -> None:
+        """发送已解析的累计页面，编号已恢复为实际资料要点编号。"""
+        queue.put_nowait(("outline_progress", {
+            "task_id": task_id, "outline": outline.model_dump(mode="json"),
+        }))
+
     async def execute() -> None:
         token = research_progress.set(progress)
         preview_token = outline_preview.set(publish_preview)
+        stream_token = outline_stream.set(publish_streamed_outline)
         try:
             workflow = await request.app.state.material_agent_runtime.get_conversation_workflow()
             # 只为当前SSE请求注册回调；不影响并发请求，也不记录推理正文。
@@ -66,6 +74,7 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
             logger.error("event=chat_stream_failed error_location=%s", safe_error_location(error))
             await queue.put(("error", {"task_id": task_id, "code": "research_failed", "message": "资料研究执行失败，请检查服务日志。"}))
         finally:
+            outline_stream.reset(stream_token)
             outline_preview.reset(preview_token)
             research_progress.reset(token)
 

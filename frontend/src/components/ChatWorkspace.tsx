@@ -70,6 +70,11 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           return { ...turn, thinking }
         })
         if (kind === 'outline_draft' && data.outline) { setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
+        if (kind === 'outline_progress' && data.outline) {
+          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+          setDraft(true)
+          setView('outline')
+        }
         if (kind === 'error') {
           const message = typeof data.message === 'string' ? data.message : '处理失败。'
           setNotice(message)
