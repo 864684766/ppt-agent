@@ -26,4 +26,4 @@
 
 `materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序、JSON结构及格式恢复规则。是否询问由澄清问题推导，单来源顺序由程序补全；聊天运行时先尝试匹配技能，再按需使用该提示词。
 
-`materials/outline_skill_choice.md` 定义技能选择规则；技能目录和输出 Schema 由代码附加。`materials/workspace_intent.md` 定义工作区分流；`materials/presentation_revision_intent.md` 定义成品修改意图、格式重试和页数校正，`{count}` 由程序替换为实际页数。现有成品修改仍由宿主固定分支执行，技能驱动的通用编辑运行时尚未接入。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
+`materials/outline_skill_choice.md` 定义技能选择规则；技能目录和输出 Schema 由代码附加。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。

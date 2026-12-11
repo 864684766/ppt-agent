@@ -1,22 +1,18 @@
-"""对话接收消息、可选参考附件和OSS模板标识。"""
+"""对话接收消息、可选参考附件和上一轮任务编号。"""
 
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatRequest(BaseModel):
-    """接收消息及可选模板标识；文件通过multipart单独上传。"""
+    """接收消息及可选续轮编号；文件通过 multipart 单独上传。"""
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=10000, description="用户问题，1–10000字符；用于需求分析和资料整理。")
     previous_task_id: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{32}$",
         description="上一轮 SSE result 的任务编号。提供时在当前服务进程内复用上一轮资料，生成新一轮任务。",
-    )
-    template_key: Annotated[str, StringConstraints(strip_whitespace=False)] | None = Field(
-        default=None, min_length=1, max_length=1024,
-        description="从模板列表object_key原样回填，如公司模板.pptx或business/模板.pptx；不是URL，不做URL编码。默认null不读取模板；指定时从服务端配置桶下载并解析PPTX；模板内容暂不参与网页资料分析。",
     )
 
 

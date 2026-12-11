@@ -1,23 +1,21 @@
-import { useRef, type FormEvent, type ReactNode } from 'react'
+import { useRef, type FormEvent } from 'react'
 import { ArrowUp, FileText, Paperclip, Square, X } from 'lucide-react'
 import { Button } from './ui/button'
 
 type Props = {
-  destination?: ReactNode
-  text: string; file: File | null; placeholder: string; maxLength?: number
-  busy: boolean; disabled: boolean; templateName?: string
+  text: string; file: File | null; placeholder: string
+  busy: boolean; templateName?: string
   onText: (value: string) => void; onFile: (value: File | null) => void
   onSubmit: (event: FormEvent) => void; onStop: () => void
 }
 
-export function ChatComposer({destination, text, file, placeholder, maxLength, busy, disabled, templateName,
+export function ChatComposer({text, file, placeholder, busy, templateName,
   onText, onFile, onSubmit, onStop}: Props) {
   const fileInput = useRef<HTMLInputElement>(null)
   return (
     <div className="composer-wrap">
       <form className="composer" onSubmit={onSubmit}>
-      {destination && <div className="composer-destination">{destination}</div>}
-      <textarea maxLength={maxLength} value={text} onChange={(event) => onText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} placeholder={placeholder} aria-label="输入消息" rows={2} />{file && <div className="file-list">
+      <textarea value={text} onChange={(event) => onText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} placeholder={placeholder} aria-label="输入消息" rows={2} />{file && <div className="file-list">
       <span>
       <FileText size={13} />{file.name}<button type="button" aria-label={`移除 ${file.name}`} onClick={() => onFile(null)}>
       <X size={13} />
@@ -32,7 +30,7 @@ export function ChatComposer({destination, text, file, placeholder, maxLength, b
       </button>
       </div>{busy ? <Button type="button" size="icon" aria-label="停止处理" onClick={() => onStop()}>
       <Square size={14} />
-      </Button> : <Button type="submit" size="icon" aria-label="发送消息" disabled={!text.trim() || disabled}>
+      </Button> : <Button type="submit" size="icon" aria-label="发送消息" disabled={!text.trim()}>
       <ArrowUp size={17} />
       </Button>}</div>
       </form>

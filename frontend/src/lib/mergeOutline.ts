@@ -13,7 +13,7 @@ export function mergeOutline(previous: Outline | null, incoming: Outline, remove
 }
 
 /** 正文统一插在结束页之前，同一成品任务的重复完成通知按要点编号去重。 */
-export function insertAddedPages(base: Outline, pages: Outline['slides']): Outline {
+function insertAddedPages(base: Outline, pages: Outline['slides']): Outline {
   const closing = base.slides.findIndex(s => s.role === 'closing')
   const seen = new Set(base.slides.map(s => JSON.stringify(s)))
   const additions = pages.filter(s => !seen.has(JSON.stringify(s)))

@@ -3,12 +3,10 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from typing import Any
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 
-from api.chat.chat_template_processing import read_chat_template
 from api.chat.chat_response_builder import build_chat_response
 from api.transport.sse_encoder import encode_event
 from diagnostics.operation_logging import operation_scope, safe_error_location
@@ -22,7 +20,7 @@ from workflows.web.research_progress import research_progress
 
 logger = logging.getLogger(__name__)
 _MESSAGES = {
-    "analyze": "正在分析需求。", "file": "正在读取并提炼文件。", "template": "正在读取所选模板。",
+    "analyze": "正在分析需求。", "file": "正在读取并提炼文件。",
     "search": "正在分析问题并搜索网页。", "review": "正在检查搜索候选。",
     "read_webpage": "正在读取网页。", "extract": "正在提炼网页要点。",
     "skill": "正在按所选领域技能准备大纲内容。",
@@ -48,9 +46,6 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
         token = research_progress.set(progress)
         preview_token = outline_preview.set(publish_preview)
         try:
-            if submission.template_key:
-                progress("template")
-            template = await read_chat_template(submission.template_key) if submission.template_key else None
             workflow = await request.app.state.material_agent_runtime.get_conversation_workflow()
             # 只为当前SSE请求注册回调；不影响并发请求，也不记录推理正文。
             callbacks = None
@@ -62,16 +57,11 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                 file_name=attachment.file_name if attachment else None,
                 file_content=attachment.content if attachment else None, callbacks=callbacks,
                 previous_task_id=submission.previous_task_id)
-            response = build_chat_response(submission=submission, task_id=task_id, result=result,
-                                           template=template)
+            response = build_chat_response(submission=submission, task_id=task_id, result=result)
             await queue.put(("result", response.model_dump(mode="json")))
         except PreviousMaterialTaskNotFound:
             await queue.put(("error", {"task_id": task_id, "code": "previous_task_not_found",
                                        "message": "找不到可继续的上一轮任务，请确认编号或重新发起对话。"}))
-        except HTTPException as error:
-            detail: dict[str, Any] = error.detail if isinstance(error.detail, dict) else {}
-            await queue.put(("error", {"task_id": task_id, "code": detail.get("code", "request_failed"),
-                                      "message": detail.get("message", "请求处理失败。")}))
         except Exception as error:
             logger.error("event=chat_stream_failed error_location=%s", safe_error_location(error))
             await queue.put(("error", {"task_id": task_id, "code": "research_failed", "message": "资料研究执行失败，请检查服务日志。"}))

@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from api.api_router import api_router
-from api.presentations.production_jobs import ProductionJobs
 from api.transport.request_logging_middleware import RequestLoggingMiddleware
 from api.transport.langsmith_tracing_middleware import LangSmithTracingMiddleware
 from api.chat.material_agent_runtime import MaterialAgentRuntime
@@ -29,7 +28,6 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
     """
     settings = Settings()
     application.state.langsmith_tracing = LangSmithTracing(settings)
-    application.state.production_jobs = ProductionJobs(PROJECT_ROOT / "data/generated_presentations")
     application.state.material_agent_runtime = MaterialAgentRuntime(settings)
     configure_logging(
         directory=PROJECT_ROOT / "log", level=settings.log_level, output=settings.log_output,
@@ -42,7 +40,6 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
         )
         yield
     finally:
-        await application.state.production_jobs.close()
         await application.state.material_agent_runtime.close()
         application.state.langsmith_tracing.close()
         logging.getLogger(__name__).info("FastAPI服务关闭。")

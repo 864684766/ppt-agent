@@ -1,62 +1,30 @@
 """分析用户需求并提出资料处理计划；不执行搜索、读取或询问。"""
 
-import asyncio
 import json
 import logging
-import re
-from time import perf_counter
-from diagnostics.model_length_usage import length_usage
 from typing import Literal
 from langchain_core.tools import BaseTool
 from domain.web.provided_web_addresses import provided_web_candidates
 from langchain_core.language_models import BaseChatModel
 from langchain_core.exceptions import OutputParserException
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
-from openai import LengthFinishReasonError
 from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from models.materials.request_analysis import OutlineSkillChoice, RequestAnalysis, RequestAnalysisResult
 
-from models.presentations.production_task import RevisionIntent, WorkspaceIntent
-
 logger = logging.getLogger(__name__)
-
-
-class RevisionIntentUnavailable(RuntimeError):
-    """两次限时分析均未取得完整意图，制作任务可请求用户直接指定操作。"""
-
-
-def requested_append_count(instruction: str) -> int | None:
-    """识别明确的新增总页数，用于核对模型逐页计划。"""
-    match = re.search(r"(?:增加|新增|追加|添加|插入|加)\s*([0-9]+|[一二两三四五六七八九十]+)\s*[个张]?页", instruction)
-    if not match:
-        return None
-    # “加一页介绍，再加一页统计”由模型按各分句规划。
-    if re.search(r"(?:加|增|插入|另)[外加增添一二两三四五六七八九十0-9\s]*页", instruction[match.end():]) and match[1] in ("一", "1"):
-        return None
-    number = match[1].replace("两", "二")
-    if number.isdecimal():
-        return int(number)
-    digits = "零一二三四五六七八九"
-    tens, separator, ones = number.partition("十")
-    if separator and len(tens) <= 1 and len(ones) <= 1 and "十" not in ones:
-        return (digits.index(tens) if tens else 1) * 10 + (digits.index(ones) if ones else 0)
-    return digits.index(number) if len(number) == 1 else None
 
 
 class RequestAnalysisAgent:
     """借用调用方的模型和提示词，输出经过结构校验的计划建议。"""
 
     def __init__(self, *, model: BaseChatModel, prompt: str, skill_prompt: str,
-                 workspace_prompt: str, revision_prompt: str, list_skills: BaseTool | None = None) -> None:
+                 list_skills: BaseTool | None = None) -> None:
         self._list_skills = list_skills
         self._chat_model = model
         self._model = model.with_structured_output(RequestAnalysis, method="json_mode")
         self._prompt, _, self._recovery_prompt = prompt.partition("## 来源选择恢复")
         self._skill_prompt = skill_prompt
-        self._workspace_prompt = workspace_prompt
-        self._revision_prompt, _, revision_retry = revision_prompt.partition("## 格式重试")
-        self._revision_retry_prompt, _, self._revision_count_prompt = revision_retry.partition("## 页数校正")
 
     @log_operation("agent.request_analysis")
     async def analyze(self, *, message: str, has_file: bool, allow_web: bool | None = None,
@@ -128,49 +96,6 @@ class RequestAnalysisAgent:
             raise ValueError("技能不在本轮目录中。")
         return RequestAnalysis(source_mode="skill", skill_id=choice.skill_id,
                                execution_order="single", clarification=None)
-
-    @log_operation("agent.workspace_intent")
-    async def workspace_intent(self, message: str) -> WorkspaceIntent:
-        """在大纲和对话页判断用户是否明确要求编辑成品的具体页面。"""
-        model = self._chat_model.with_structured_output(WorkspaceIntent, method="json_mode")
-        result = await model.ainvoke([("system", self._workspace_prompt), ("human", message)])
-        return WorkspaceIntent.model_validate(result)
-
-    @log_operation("agent.presentation_intent")
-    async def analyze_revision(self, instruction: str, pages: list, clarifications: list) -> RevisionIntent:
-        """结合当前页内容判断新增或修改。模型错误交由制作任务报告并保留当前成品。"""
-        prompt = self._revision_prompt
-        # 此处只区分操作。对象级定位由后续编辑节点负责。
-        payload = {"用户要求": instruction, "页数": len(pages), "页内文字摘要": [page[:2] for page in pages],
-                   "澄清记录": clarifications}
-        model = self._chat_model.with_structured_output(RevisionIntent, method="json_mode")
-        for attempt in range(2):
-            encoded = json.dumps(payload, ensure_ascii=False)
-            started = perf_counter()
-            logger.info("event=revision_intent_start attempt=%d pages=%d clarifications=%d input_chars=%d",
-                        attempt + 1, len(pages), len(clarifications), len(prompt) + len(encoded))
-            try:
-                async with asyncio.timeout(40 if attempt == 0 else 20):
-                    result = await model.ainvoke([("system", prompt), ("human", encoded)])
-                intent = RevisionIntent.model_validate(result)
-                expected = requested_append_count(instruction)
-                if expected and intent.action != "clarify" and (intent.action != "append" or (len(intent.append_pages) or 1) != expected):
-                    if attempt:
-                        return RevisionIntent(action="clarify", question=f"需要新增 {expected} 页，请分行列出每页主题。")
-                    payload["页数校正"] = self._revision_count_prompt.strip().replace("{count}", str(expected))
-                    continue
-                logger.info("event=revision_intent_done attempt=%d action=%s elapsed_ms=%.0f",
-                            attempt + 1, intent.action, (perf_counter() - started) * 1000)
-                return intent
-            except (LengthFinishReasonError, TimeoutError, OpenAITimeoutError, OutputParserException, ValidationError) as error:
-                logger.warning("event=revision_intent_recovery attempt=%d elapsed_ms=%.0f next=%s prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s location=%s",
-                               attempt + 1, (perf_counter() - started) * 1000, "ask" if attempt else "retry",
-                               *length_usage(error), safe_error_location(error))
-                if attempt:
-                    raise RevisionIntentUnavailable from None
-                payload.pop("页内文字摘要")
-                prompt += "\n" + self._revision_retry_prompt.strip()
-        raise RevisionIntentUnavailable
 
     @staticmethod
     def _read_recovered_plan(text: str) -> RequestAnalysis:

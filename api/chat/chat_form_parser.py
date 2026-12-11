@@ -25,7 +25,7 @@ async def open_chat_form(request: Request, *, max_file_bytes: int) -> AsyncItera
     """
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != "multipart/form-data":
-        raise FileUploadError("unsupported_media_type", "附件请求请使用multipart/form-data，提供message、可选file和可选template_key。")
+        raise FileUploadError("unsupported_media_type", "附件请求请使用multipart/form-data，提供message、可选file和可选previous_task_id。")
     request_limit = max_file_bytes + _MULTIPART_OVERHEAD_BYTES
     declared_length = request.headers.get("content-length")
     if declared_length is not None:

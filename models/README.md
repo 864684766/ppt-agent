@@ -84,7 +84,7 @@ list_project_materials 执行查询 → MaterialPage
 用户问题＋附件 → HTTP接收并关闭表单句柄 → 需求分析 → 选择文件时校验、读取和提炼 → 汇总 → ChatReadResponse。
 不长期保存原文件，不创建项目/会话/资料目录Store，也不直接调用模型。DocumentBlock编号仅本次读取唯一。
 之前的项目目录/落盘设计已按用户最新要求延期；MaterialSummary/MaterialFragment等既有工具结构暂时保留，尚未接收当前附件数据，不能当作已接线。
-ChatAttachmentInput由接收层创建，包含原始bytes（禁止序列化/日志）；ChatSubmission仅内部使用，JSON客户端只能提交ChatRequest（message、可选template_key、可选previous_task_id）。
+ChatAttachmentInput由接收层创建，包含原始bytes（禁止序列化/日志）；ChatSubmission仅内部使用，JSON客户端只能提交ChatRequest（message、可选previous_task_id）。
 各读取器创建DocumentBlock/DocumentContent；DocumentReadLimits由API宿主从Settings组装。ChatAttachmentResponse/ChatReadResponse由API创建并公开，读取数据模型不依赖API、SDK或执行层。
 
 ## 第二个工具：正文检索数据流（2026-11-02）
@@ -159,18 +159,7 @@ request_id、operation_id等是diagnostics管理的运行上下文与日志摘�
 
 [template_resource_response.py](templates/template_resource_response.py)集中定义TemplateResourceItem、TemplateResourceListResponse、TemplateResourceErrorDetail、TemplateResourceErrorResponse。
 存储适配器创建条目和分页结果，API公开返回；错误由HTTP边界选择。条目为候选，不含模板正文/凭据/下载URL，不承诺兼容或授权验证。object_key完整保留桶内路径，file_name仅展示，不能用文件名判唯一。
-聊天ChatAttachmentInput/ChatAttachmentResponse已删除purpose；multipart仅message和可选file，全部参考资料。template_key已接下载和PPTX解析，ChatTemplateResponse独立返回模板内容；没有跨请求模板选择状态。
-
-## 当前对话字段调整（2026-11-06）
-
-ChatRequest及其内部派生ChatSubmission新增template_key: str | None，默认None，1–1024字符，保留完整对象名（含目录/空格），不是URL；指定后真实下载读取。
-历史版本仅回显解析结果；当前ChatReadResponse通过SSE result返回资料图状态。
-此前旧版api/chat_dependencies.py已移除；当前/chat/stream接入网页资料研究和SSE。
-
-## OSS模板读取响应（2026-11-06）
-
-ChatTemplateResponse位于chat/chat_response.py，复用文件元数据/内容字段并增加object_key。chat_template_processing从下载和现有读取结果创建，API公开返回为ChatReadResponse.template；没有模板时null。
-S3TemplateFileReader通过TemplateFileReader协议返回bytes，不创建HTTP模型、文件路径或Store；字节由本次宿主持有，解析后不承诺可再次取回。
+聊天ChatAttachmentInput/ChatAttachmentResponse已删除purpose；multipart仅message和可选file，全部参考资料。模板资源由独立列表接口提供。
 
 ## 公共图片OCR（2026-11-06）
 
@@ -180,9 +169,7 @@ S3TemplateFileReader通过TemplateFileReader协议返回bytes，不创建HTTP模
 
 未新增类型或字段。DocumentBlock.text允许来自本地OCR，DocumentContent.pages_without_text表示本次读取后仍无文字的页（PDF启用OCR时为OCR后）；page保留原PDF页码。OCR区域结果由PDF读取器内部消费，不直接成为HTTP输出。本地OCR不是云端视觉大模型调用。见[PDF OCR说明](../docs/调试/PDF文字与OCR调试说明.md)。
 
-## PPTX 成品交付
-
-制作适配器执行 ppt-master 的交付检查并读取实际页数。报告供宿主内部使用。
+## 资料工作流与大纲
 
 网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据；`WebPageExtraction` 是单页模型提炼，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
 
@@ -202,7 +189,7 @@ ResearchState.stop_reason运行中为空字符串，结束后按目标达到、�
 
 网页资料图 `ResearchState.waiting_question` 保存由finalize节点创建的待回答问题字典，含question_id、question、reason、options、allow_free_text；ask_user暂停前写入检查点。无待回答问题时为None，回答后清空；数据在工作流实例内存中；/chat/stream通过waiting_question公开，HTTP回答接口尚未实现。
 
-ChatReadResponse、ChatResearchSource和ChatQuestion定义在chat/chat_response.py，由API根据资料图构造：analysis为需求分析，summary及summary_inputs保留要点和来源映射，sources为网页来源，report为阶段报告，waiting_question为待回答问题；attachment_analyzed表示文件提炼成功，attachment_file_name为上传文件名。模板仍单独解析；不返回附件字节或正文。
+ChatReadResponse、ChatResearchSource和ChatQuestion定义在chat/chat_response.py，由API根据资料图构造：analysis为需求分析，summary及summary_inputs保留要点和来源映射，sources为网页来源，report为阶段报告，waiting_question为待回答问题；attachment_analyzed表示文件提炼成功，attachment_file_name为上传文件名。不返回附件字节或正文。
 
 /chat/stream 的SSE start/progress/result/error公开字段见 docs/Store清单.html 和接口调试说明；result复用ChatReadResponse；资料充分且生成成功时包含outline；thinking事件仅在配置开启且LangChain返回标准推理块时出现。
 
@@ -228,7 +215,7 @@ MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 
-当前 `/chat/stream` 的 ChatReadResponse 是资料收集首轮SSE result：status、notice、analysis、summary、summary_inputs、sources、report、waiting_question、attachment_analyzed、attachment_file_name、template；尚未提供HTTP回答和上传补充资料后的恢复。旧版附件仅解析/网页专用结果描述属于历史。
+当前 `/chat/stream` 的 ChatReadResponse 是资料收集首轮SSE result：status、notice、analysis、summary、summary_inputs、sources、report、waiting_question、attachment_analyzed、attachment_file_name；尚未提供HTTP回答和上传补充资料后的恢复。旧版附件仅解析/网页专用结果描述属于历史。
 
 PresentationOutline、OutlineSlide、OutlineBullet 定义在 outlines/presentation_outline.py，供资料工作流和 ChatReadResponse 使用。`slides` 顺序即页序，`role` 可为 `cover`、`content` 或 `closing`，大纲要点的 `point_ids` 通过 `summary_inputs` 关联实际网页或文件块。最终模型正常编排时由 MaterialSummaryAgent 构造大纲，模型整理失败且所需来源已就绪时可由程序按提炼顺序编排草稿。返回草稿时 `status=interrupted`，`outline_error` 保留故障分类。
 
@@ -251,42 +238,12 @@ SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文�
 
 
 
-PresentationBuildRequest 和 PresentationBuildResponse 在 models/presentations/presentation_build_request.py 定义，分别由大纲编辑前端提交、构建路由创建并公开返回。
-
-构建契约：template_key 必填，使用模板库实际 object_key。前端提交当前编辑的 outline，标题、页标题、要点和引用编号须包含非空白字符，内容页至少一条要点，整份至少一张内容页。封面和结尾允许无要点。缺字段或字段无效返回 HTTP 422，detail[].loc 定位字段。聊天 task_id 用于对话续轮，每次成功构建单独分配 artifact_id，以该编号预览和下载具体版本。当前未登记聊天任务到产物的关联。
-
-制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
-
-制作选页按大纲逐页映射。封面固定模板第1页，结尾固定最后一页；LayoutChoice.references 为各正文页对应的模板实际页码列表，visual_pages 为可选的视觉核对候选。模型越界、格式错误或连接失败时按模板结构自动回退。
-
-构建时自动补齐缺少的封面和尾页。密集正文每页最多四条短句，原始要点写入该页演讲者备注。放映文案使用独立水平文本框，并与中央模板装饰隔开。ProjectionCopy.pages 是供制作 Agent 使用的逐页短句列表。
-
-presentations/production_task.py 中的 RevisionIntent 是 RequestAnalysisAgent 创建、PresentationAgent 消费的内部预览反馈意图，仅用于追加、编辑和澄清。
-
 大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。
 
-当前制作、追加与编辑通过 PptMasterRenderer 调用 ppt-master。检查模板和检查成品负责读取。RevisionIntent.pages 是目标页码列表（从 1 起，默认空），layout_only 默认 false。反馈优先定位用户引用的真实页，确认标题正文重叠且仅要求重排时直接计算位置，其他操作按目标页分批。
-
-整份文字沿用模板统一排版时，RevisionIntent.template_typography（布尔值，默认 false）可路由至 ppt-master 批量处理。通过 feedback 提交，进度显示“按当前模板统一全篇文字排版”。该处理调整简单可编辑文本框的字号和垂直位置。
-
-OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。RevisionIntent.visual_kind 默认空，用于新增页或替换目标页。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
-
-制作阶段内部决策 `production_task.ClarificationDecision` 由模型创建，制作 Agent 使用。action 选择 answer、search 或 gap，text 为决定、查询词或缺口，sources 是本轮所用网页的 1 起序号。接口继续返回 ProductionTask。
-
-制作反馈解析器创建内部 ProductionSubmission，instruction 为用户填写的要求，reference 为本次文件的可读文字。制作 Agent 在当前任务内使用该资料。
+OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 
 OutlineBullet.point_ids 在手动新增时用 manual: 加 UUID 标记用户撰写的要点。
 
-RevisionIntent.template_typography 结合 pages 区分指定页面与整份文字排版。
-
-MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折线类型。rows 为按序展示的数据行。ClarificationDecision.chart_title、observations 是制作模型返回的指标标题和分类观测，ChartObservation 含 label、value、source（已读网页的 1 起序号）。
-
-WorkspaceIntent 是工作区消息意图接口的输出，由 RequestAnalysisAgent 创建，前端按 target 分派消息。
-
-制作内部契约 RevisionIntent.append_pages 由需求分析模型生成，PresentationAgent 按顺序消费。PlannedAppendPage 包含 title、lines 和 visual_kind。
+MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折线类型。rows 为按序展示的数据行。
 
 SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出。汇总 Agent 生成主题、页标题和要点，资料工作流分配引用并组装公开大纲。
-
-ProductionTask.appended_slides 由制作任务发布时填入，供工作区同步新增正文及其图表。
-
-RevisionIntent.decoration 指定页面装饰样式，ObjectEdit.decoration 是传给 ppt-master SVG 编辑器的对应操作，可指定线条颜色。

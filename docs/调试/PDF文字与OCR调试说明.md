@@ -25,7 +25,7 @@ Body选择form-data，不手填Content-Type，让Postman生成multipart边界：
 | message | Text | 请读取这份PDF |
 | file | File | 一份扫描PDF（先用1至2页的小文件） |
 
-template_key可以不传。保持现有参数和JSON响应，不调用云端大语言模型，不返回SSE。
+保持现有参数和JSON响应，不调用云端大语言模型，不返回SSE。
 预期200、status=attachment_read、model_called=false、retained=false；attachment.content中：
 
 - blocks[].text包含OCR识别文字，kind为page，page为PDF真实页码，从1开始。

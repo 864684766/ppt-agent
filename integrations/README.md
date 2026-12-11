@@ -66,7 +66,7 @@ boto3==1.43.125及关联约束已锁定实装。凭据仅本机.env配置，SDK 
 S3TemplateFileReader实现TemplateFileReader协议，接收宿主client/bucket及object_key/max_bytes，返回真实bytes。
 对get_object.Body使用closing；ContentLength预检查与流式实际下载上限同时执行，失败/超限也关闭流。SDK客户端仍由api/templates/template_resource_dependencies.py的open_template_storage_client管理，目录与下载复用连接组装。
 不解析文件或返回HTTP，不写磁盘/Store；API模板处理取得字节后复用已有PPTX校验和读取器。未增加外部依赖。
-独立模块测试tests/test_s3_template_file_reader.py（SDK Stubber，非HTTP测试）覆盖读取、关闭、实际超限和不存在；真实chat已从OSS读取公司/暑期两份模板。
+独立模块测试tests/test_s3_template_file_reader.py（SDK Stubber，非HTTP测试）覆盖读取、关闭、实际超限和不存在；下载适配器可在制作阶段接入。
 
 ## 公共图片OCR（2026-11-06）
 
@@ -76,17 +76,6 @@ rapidocr3.10.0/onnxruntime1.31.1已锁定实装，Windows真实图片验证通�
 ## PDF OCR组合（2026-11-06）
 
 PdfDocumentReader可注入ImageTextRecognizer/PdfPageRenderer，API按PDF格式组装。原生文字提取释放PDFium锁后，再逐页渲染无文字页并OCR，继续正文限额。每次请求复用一个OCR实例，非PDF不受影响；未实现同页混合图片识别或全局模型缓存。当前行为以[PDF OCR说明](../docs/调试/PDF文字与OCR调试说明.md)为准，此前未OCR是历史状态。
-
-## PPTX 成品交付
-
-制作适配器执行 ppt-master 的交付检查并读取实际页数。报告供宿主内部使用。
-
-
-
-
-`presentations/`分类存放成品内容绘制模块，`presentation_element_dispatcher.py`按type分发文字、图片、视频、音频、图表、表格和列表；媒体字节按宿主编号注入，不允许模型传任意路径。表格及列表绘制由build_presentation复用，已移除独立工具。
-
-`presentation_chart_drawing.py`负责创建原生图表及数据；`presentation_chart_axis_style.py`负责坐标轴/刻度/网格线，`presentation_chart_display_style.py`负责标题/图例/标签/字体。仅支持契约列出的样式，未提供的项保留Office默认值。
 
 ## 模块内部职责整理（2026-11-24）
 
@@ -103,11 +92,3 @@ HTTP返回401、403或正文为空时，FallbackWebpageReader可调用BrowserWeb
 ## 网页搜索供应商（2026-11-27）
 
 Tavily与SearXNG分别位于web/tavily和web/searxng，均实现WebSearchClient；宿主按配置选择一个，不自动切换。Tavily使用现有httpx访问官方search接口，basic搜索，不请求answer或raw_content；密钥仅由外层注入并置于请求头。返回的content仅作为候选摘要，正文仍由网页读取器获取。
-
-presentations/outline_compiler.py 将确认的大纲写为可编辑 PPTX，模板母版及版式来自选中对象或内置模板。
-
-制作工作区已接通异步提交、澄清、取消、逐版本预览下载、对象反馈和追加页。ProductionTask 的 task_id 标识制作任务，status 和 message 给出实际状态，parent_id 指明反馈所基于的产物，artifact_id 和 slide_count 在成功后填写。FeedbackRequest.instruction 接收自然语言。AppendPageRequest.title、body 接收追加页标题和正文。LayoutChoice 与 FeedbackPlan/ObjectEdit 是制作 Agent 内部模型契约，作用域为本次已登记模板或成品。具体字段和复现方法见 docs/调试/PPT制作与反馈.md。
-
-presentations/ppt_master_renderer.py 通过项目技能工具发现和读取 ppt-master，调用其模板导入、逐页 SVG 检查与原生 PPTX 导出脚本。
-
-当前制作、追加与编辑通过 PptMasterRenderer 调用 ppt-master。检查模板和检查成品负责读取。RevisionIntent.pages 是目标页码列表（从 1 起，默认空），layout_only 默认 false。反馈优先定位用户引用的真实页，确认标题正文重叠且仅要求重排时直接计算位置，其他操作按目标页分批。

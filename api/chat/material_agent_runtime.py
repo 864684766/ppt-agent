@@ -85,8 +85,6 @@ class MaterialAgentRuntime:
             model=model,
             prompt=(prompt_directory / "materials/request_analysis.md").read_text(encoding="utf-8"),
             skill_prompt=(prompt_directory / "materials/outline_skill_choice.md").read_text(encoding="utf-8"),
-            workspace_prompt=(prompt_directory / "materials/workspace_intent.md").read_text(encoding="utf-8"),
-            revision_prompt=(prompt_directory / "materials/presentation_revision_intent.md").read_text(encoding="utf-8"),
             list_skills=create_list_skills_tool(catalog=LocalSkillCatalog(directory=PROJECT_ROOT / "skills")),
         )
         # 同一个网页研究 Agent 分别执行搜索、候选检查和正文提炼。

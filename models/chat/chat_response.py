@@ -19,12 +19,6 @@ class ChatAttachmentResponse(BaseModel):
     content: DocumentContent = Field(description="正文块、位置、页数及读取限制；无正文须结合warnings和pages_without_text判断。")
 
 
-class ChatTemplateResponse(ChatAttachmentResponse):
-    """OSS模板的真实下载及解析结果；与用户上传的参考附件分别返回。"""
-
-    object_key: str = Field(description="实际读取的桶内完整对象标识，与请求template_key一致；不是公开URL。")
-
-
 class ChatResearchSource(BaseModel):
     """一个已读取网页的公开来源信息，不包含网页正文。"""
 
@@ -50,7 +44,6 @@ class ChatReadResponse(BaseModel):
     task_id: str = Field(description="本轮资料任务编号；可在当前服务进程内作为下一轮的previous_task_id使用。")
     previous_task_id: str | None = Field(default=None, description="本轮继承的上一轮任务编号；首轮为null。")
     message: str = Field(description="用户提交的原始问题。")
-    template_key: str | None = Field(default=None, description="本次选择的OSS模板对象标识；未选择时为null。")
     status: Literal["completed", "awaiting_user", "interrupted"] = Field(description="completed已生成大纲；awaiting_user等待用户；interrupted处理未完成。")
     notice: str = Field(description="资料工作流状态说明。")
     analysis: RequestAnalysisResult | None = Field(description="需求分析结果；图故障前未产生时为null。")
@@ -64,7 +57,6 @@ class ChatReadResponse(BaseModel):
     waiting_question: ChatQuestion | None = Field(description="需要澄清或补充资料时的问题；其他情况为null。")
     attachment_analyzed: bool = Field(description="文件提炼已完成时为true；存在附件不代表一定分析完成。")
     attachment_file_name: str | None = Field(description="本次上传文件名，未上传时为null；跨轮引用使用file_sources。")
-    template: ChatTemplateResponse | None = Field(default=None, description="选中OSS模板的解析结果；未选择时为null。")
 
 
 class ChatErrorDetail(BaseModel):

@@ -20,14 +20,13 @@ CHAT_STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
     **CHAT_RESPONSES,
 }
-# JSON允许message/template_key；附件必须以multipart文件字段发送，不能塞入base64。
+# JSON允许message 和可选 previous_task_id；附件必须以multipart文件字段发送，不能塞入base64。
 CHAT_REQUEST_BODY = {"requestBody": {"required": True, "content": {
     "application/json": {"schema": ChatRequest.model_json_schema()},
     "multipart/form-data": {"schema": {
         "type": "object", "required": ["message"], "additionalProperties": False,
         "properties": {
             "message": ChatRequest.model_json_schema()["properties"]["message"],
-            "template_key": ChatRequest.model_json_schema()["properties"]["template_key"],
             "previous_task_id": ChatRequest.model_json_schema()["properties"]["previous_task_id"],
             "file": {"type": "string", "format": "binary", "description": "可选单个参考文件；需求分析选择文件时解析和提炼。"},
         },
