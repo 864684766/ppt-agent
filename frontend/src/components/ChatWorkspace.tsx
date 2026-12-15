@@ -9,8 +9,17 @@ import { mergeOutline } from '../lib/mergeOutline'
 
 type RequestInput = { message: string; file: File | null; previousTaskId: string | null }
 type Turn = { id: number; input: RequestInput; progress: string[]; thinking: { runId: string; chunks: string[] }[]; result: ChatResult | null; error: string; running: boolean }
-function QuestionCard({ question }: { question: Question }) {
-  return <div className="question-card"><div className="question-title"><strong>需要你的想法</strong></div><p>{question.question}</p>{question.reason && <p>{question.reason}</p>}<p className="question-hint">可以在下方补充文字或附件，作为新一轮资料提交。原问题的选项恢复接口尚未接入。</p></div>
+/** question 来自后端的 waiting_question。卡片展示追问，用户通过底部输入框提交文字或附件。 */
+function QuestionCard({ question, disabled, onChoose }: {
+  question: Question
+  disabled: boolean
+  onChoose: (answer: string) => void
+}) {
+  return <div className="question-card"><div className="question-title"><strong>需要你的想法</strong></div><p>{question.question}</p>
+    {question.allow_free_text && <div className="question-options">{question.options.map(option =>
+      <button key={option} type="button" disabled={disabled} onClick={() => onChoose(option)}>{option}</button>
+    )}</div>}
+    <p className="question-hint">{disabled ? '这张卡片当前不可提交，请查看最新一轮消息。' : '可以在下方输入回答或补充附件。'}</p></div>
 }
 
 export function ChatWorkspace({ selected }: { selected: Template | null }) {
@@ -43,6 +52,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     event.preventDefault()
     const message = text.trim()
     if (!message || busy) return
+    // 上一轮的任务编号随文字和附件一起提交，后端据此找回刚才的追问。
     const input = { message, file, previousTaskId }
     setText(current => current.trim() === message ? '' : current); setFile(current => current === file ? null : current)
     await run(input)
@@ -104,7 +114,15 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} incomplete={Boolean(turn.error) || (turn.result?.status === 'interrupted' && !turn.result.outline)} />
-        {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
+        {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
+          disabled={busy || previousTaskId !== turn.result.task_id}
+          onChoose={option => {
+            // 选项与当前草稿附件一起发给提问的任务，避免点击旧卡片覆盖新一轮。
+            const questionTaskId = turn.result?.task_id
+            if (!questionTaskId || questionTaskId !== previousTaskId || busy) return
+            setFile(null)
+            void run({ message: option, file, previousTaskId: questionTaskId })
+          }} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
     {view === 'outline' && outline && <OutlinePanel outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}

@@ -91,6 +91,10 @@ class ConversationWorkflow:
         if (await self._graph.aget_state(config)).values:
             raise ValueError("任务编号已存在。")
         previous = await self._previous_materials(previous_task_id) if previous_task_id else {}
+        if previous.get("clarification_question"):
+            # 聊天框只传来本轮短答。先从上一轮检查点补齐问答，再初始化新状态，
+            # 后面的意图分析才能知道“字面意义上的”回答的是哪一个问题。
+            question = self._clarified_question(previous["pending_request"], previous["clarification_question"], question)
         state = self._initialize_state(
             thread_id=thread_id, question=question, file_name=file_name, file_content=file_content,
             allow_web=allow_web, previous_materials=previous,
@@ -134,6 +138,7 @@ class ConversationWorkflow:
             "use_current": False,
             # 续轮继承的资料与本轮文件标识。
             "prior_topic": previous_materials.get("prior_topic", ""),
+            "last_chat_exchange": previous_materials.get("last_chat_exchange", ""),
             "prior_inputs": previous_materials.get("prior_inputs", []),
             "prior_outline": previous_materials.get("prior_outline"),
             "prior_pages": previous_materials.get("prior_pages", []),
@@ -177,17 +182,48 @@ class ConversationWorkflow:
         topic = previous.get("prior_topic") or previous["question"]
         # 优先继承上一轮生成的汇总输入和大纲；为空时回退到它继承的旧资料。
         # values()取出合并后的页面并转回列表；文件来源映射用于之后定位文件块。
-        return {"prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
+        # 聊天框按上一轮编号提交。仅在该检查点正等待需求澄清时绑定这次回答。
+        clarification_context = {}
+        if previous["status"] == "awaiting_user" and previous.get("question_kind") == "clarification":
+            # 用户也可输入“第二个”，将卡片上的候选按显示顺序交给模型。
+            waiting = previous["waiting_question"]
+            prompt = waiting["question"]
+            if waiting["options"]:
+                prompt += "\n可选回答：" + "、".join(waiting["options"])
+            clarification_context = {"pending_request": previous["question"],
+                                     "clarification_question": prompt}
+        # 最近一次普通对话可能包含助手刚提出的操作建议，供下一轮短答确认。
+        previous_plan = (previous.get("analysis") or {}).get("plan") or {}
+        exchange = ""
+        if previous_plan.get("source_mode") == "chat":
+            exchange = f"用户：{previous['question'][-600:]}\n助手：{previous['message'][-1200:]}"
+        elif clarification_context:
+            exchange = previous.get("last_chat_exchange", "")
+        return {**clarification_context, "last_chat_exchange": exchange, "prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
                 "prior_outline": previous.get("outline") or previous.get("prior_outline"),
                 "prior_pages": list(pages.values()), "file_sources": previous.get("file_sources", {})}
 
     @staticmethod
+    def _clarified_question(request: str, clarification: str, answer: str) -> str:
+        """返回供意图分析阅读的完整问答文本。
+
+        request 是引发追问的用户请求，可能已包含更早的澄清记录。
+        clarification 是助手实际展示的追问，answer 是用户刚提交的回答。
+        保留三者的顺序，使“第一个”等短答能指向追问里的选项。
+        """
+        return f"{request}\n助手追问：{clarification}\n用户回答：{answer}"
+
+    @staticmethod
     def _turn_question(state: MaterialCollectionState) -> str:
-        """保留前轮主题，续轮新增的要求排在最后。"""
+        """根据 state 组装意图分析输入。首轮直接返回用户请求，续轮将旧主题标为参考背景。"""
         previous = state["prior_topic"]
-        if not previous:
-            return state["question"]
-        return f"原始主题：{previous}\n本轮用户要求：{state['question']}"
+        parts = []
+        if previous:
+            parts.append(f"历史主题（仅供引用）：{previous}")
+        if state.get("last_chat_exchange"):
+            parts.append(f"最近对话：\n{state['last_chat_exchange']}")
+        parts.append(f"本轮用户要求：{state['question']}")
+        return "\n".join(parts)
 
     async def _analyze(self, state: MaterialCollectionState) -> dict:
         """先判断需求；分析失败直接中断，不进入资料收集。"""
@@ -199,18 +235,22 @@ class ConversationWorkflow:
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
+        # 先检查是否还有一步需要用户选择。正文和卡片由同一个结果发送，选择前暂停。
         if plan.clarification:
             question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
-                        "options": [], "allow_free_text": True}
-            return {"analysis": data, "status": "awaiting_user", "message": "需要补充需求。",
+                        "options": plan.options, "allow_free_text": True}
+            return {"analysis": data, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
                     "question_kind": "clarification", "waiting_question": question}
+        if plan.source_mode == "chat":
+            # 纯文字答复已完成，本轮可以直接结束。
+            return {"analysis": data, "status": "completed", "message": plan.reply, "waiting_question": None}
         return {"analysis": data, "status": "running", "waiting_question": None, "question_kind": None}
 
     @staticmethod
     def _route_analysis(state: MaterialCollectionState) -> str:
         """先处理失败和澄清，再根据本轮资料计划选择下一节点。"""
-        # 分析未完成时不能猜测来源，直接结束并保留中断状态。
-        if state["status"] == "interrupted":
+        # 直接答复已经完成，分析失败也在此结束。
+        if state["status"] in {"interrupted", "completed"}:
             return END
         # 缺少必需信息时先暂停询问，不能执行资料分支。
         if state["waiting_question"]:
@@ -319,8 +359,8 @@ class ConversationWorkflow:
         try:
             # 只有本轮明确提供的地址可以触发直接读取；前轮主题仅用于搜索上下文。
             question = state["question"]
-            if state["prior_topic"]:
-                topic = state["prior_topic"]
+            if state["prior_topic"] or state.get("last_chat_exchange"):
+                topic = "\n".join(filter(None, [state["prior_topic"], state.get("last_chat_exchange")]))
                 for item in provided_web_candidates(topic):
                     topic = topic.replace(item["url"], "")
                 question = f"上一轮主题：{topic}\n本轮需要补充：{question}"
@@ -544,7 +584,7 @@ class ConversationWorkflow:
         answer = ask_user(UserQuestion(**{**data, "options": tuple(data["options"])}))
         # 需求澄清的自由回答补入问题，再让路由回到分析节点。
         if state["question_kind"] == "clarification":
-            return {"question": state["question"] + "\n用户补充：" + answer, "status": "running",
+            return {"question": ConversationWorkflow._clarified_question(state["question"], data["question"], answer), "status": "running",
                     "waiting_question": None, "question_kind": None}
         # 用户选择自行提供资料：先结束本轮，等待后续资料接入。
         if answer == "provide_materials":

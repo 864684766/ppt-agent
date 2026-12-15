@@ -102,6 +102,9 @@ class RequestAnalysisAgent:
     def _read_recovered_plan(text: str) -> RequestAnalysis:
         """读取明确的最终选择；无有效选项时由调用方报告分析失败。"""
         lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip() != "```"]
+        if lines and lines[0] == "chat" and len(lines) > 1:
+            # 格式恢复提示约定首行是模式，其余行是给用户的回复。保留多行正文的换行。
+            return RequestAnalysis(source_mode="chat", reply="\n".join(lines[1:]))
         if len(lines) >= 2 and lines[-2] == "ask":
             return RequestAnalysis(source_mode="undetermined", execution_order="undetermined",
                 clarification=lines[-1])

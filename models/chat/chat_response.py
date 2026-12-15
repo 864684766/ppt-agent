@@ -34,7 +34,7 @@ class ChatQuestion(BaseModel):
     question_id: str = Field(description="当前问题编号；未来回答时须与任务对应。")
     question: str = Field(description="可展示的问题。")
     reason: str = Field(description="询问原因及已知资料缺口。")
-    options: list[str] = Field(description="可选代码：provide_materials补充资料、use_current使用现有资料、end_conversation结束。")
+    options: list[str] = Field(description="按显示顺序排列的澄清选项文字，开放问题为空。资料不足时使用 provide_materials、use_current 或 end_conversation 操作代码。")
     allow_free_text: bool = Field(description="是否允许自由文字回答；澄清需求时通常为true。")
 
 
@@ -45,7 +45,7 @@ class ChatReadResponse(BaseModel):
     previous_task_id: str | None = Field(default=None, description="本轮继承的上一轮任务编号；首轮为null。")
     message: str = Field(description="用户提交的原始问题。")
     status: Literal["completed", "awaiting_user", "interrupted"] = Field(description="completed已生成大纲；awaiting_user等待用户；interrupted处理未完成。")
-    notice: str = Field(description="资料工作流状态说明。")
+    notice: str = Field(description="工作流状态说明，直接对话时为本轮回复正文。")
     analysis: RequestAnalysisResult | None = Field(description="需求分析结果；图故障前未产生时为null。")
     summary: MaterialSummaryContent | None = Field(description="跨来源汇总要点和内容问题；未完成时为null。")
     outline: PresentationOutline | None = Field(description="分页PPT大纲；中断时可能包含由已有要点编排的草稿，未产出时为null。")

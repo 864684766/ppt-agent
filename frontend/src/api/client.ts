@@ -62,6 +62,11 @@ export async function streamChat(input: { message: string; file: File | null; pr
       while ((boundary = /\r\n\r\n|\n\n|\r\r/.exec(buffer))) {
         frame(buffer.slice(0, boundary.index))
         buffer = buffer.slice(boundary.index + boundary[0].length)
+        // result/error 已经结束本轮。代理可能继续保留连接，及时释放读取器让卡片能马上提交。
+        if (terminal) {
+          void reader.cancel().catch(() => {})
+          return
+        }
       }
       if (chunk.done) break
     }

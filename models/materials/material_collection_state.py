@@ -19,7 +19,8 @@ class MaterialCollectionState(TypedDict):
     """图节点通过字典读写状态，原始附件只保存在当前进程检查点。"""
 
     question: str  # 用户需求。
-    prior_topic: str  # 初始需求，用来解释本轮追加要求；首轮为空。
+    last_chat_exchange: str  # 最近普通对话的用户问题与助手答复摘录，用于解释简短确认。
+    prior_topic: str  # 初始主题，仅在本轮引用已有内容时作为背景；首轮为空。
     prior_outline: dict[str, Any] | None  # 最近一版已有大纲；明确追加计划时复用原页。
     prior_inputs: list[dict[str, Any]]  # 上一轮累计的提炼要点和引用；不包含文件字节或网页原文。
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
