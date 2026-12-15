@@ -23,7 +23,7 @@ from domain.materials.material_outline_draft import draft_from_material_points
 from domain.presentations.visual_data import visual_kind
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 from models.materials.material_summary import MaterialMergedPoint, MaterialReference, MaterialSummary
-from domain.materials.material_summary_inputs import file_summary_points, web_summary_points
+from domain.materials.material_summary_inputs import conversation_points, file_summary_points, web_summary_points
 from domain.web.provided_web_addresses import provided_web_candidates
 from models.interaction.user_question import UserQuestion
 from models.materials.file_extraction import FileExtraction
@@ -91,12 +91,14 @@ class ConversationWorkflow:
         if (await self._graph.aget_state(config)).values:
             raise ValueError("任务编号已存在。")
         previous = await self._previous_materials(previous_task_id) if previous_task_id else {}
+        # 原始输入单独保存，避免把拼接后的追问和选项误当作用户提供的正文。
+        user_message = "" if question in previous.get("pending_options", []) else question
         if previous.get("clarification_question"):
             # 聊天框只传来本轮短答。先从上一轮检查点补齐问答，再初始化新状态，
             # 后面的意图分析才能知道“字面意义上的”回答的是哪一个问题。
             question = self._clarified_question(previous["pending_request"], previous["clarification_question"], question)
         state = self._initialize_state(
-            thread_id=thread_id, question=question, file_name=file_name, file_content=file_content,
+            thread_id=thread_id, question=question, user_message=user_message, file_name=file_name, file_content=file_content,
             allow_web=allow_web, previous_materials=previous,
         )
         try:
@@ -120,7 +122,7 @@ class ConversationWorkflow:
         result["file_content"] = None
         return cast(MaterialCollectionState, result)
 
-    def _initialize_state(self, *, thread_id: str, question: str, file_name: str | None,
+    def _initialize_state(self, *, thread_id: str, question: str, user_message: str, file_name: str | None,
                           file_content: bytes | None, allow_web: bool | None,
                           previous_materials: dict) -> MaterialCollectionState:
         """构造本轮初始状态；复制来源映射，避免修改上一轮检查点。"""
@@ -132,6 +134,7 @@ class ConversationWorkflow:
         return {
             # 当前需求和意图分析结果。
             "question": question,
+            "user_message": user_message,
             "allow_web": allow_web,
             "analysis": None,
             "question_kind": None,
@@ -191,7 +194,7 @@ class ConversationWorkflow:
             if waiting["options"]:
                 prompt += "\n可选回答：" + "、".join(waiting["options"])
             clarification_context = {"pending_request": previous["question"],
-                                     "clarification_question": prompt}
+                                     "pending_options": waiting["options"], "clarification_question": prompt}
         # 最近一次普通对话可能包含助手刚提出的操作建议，供下一轮短答确认。
         previous_plan = (previous.get("analysis") or {}).get("plan") or {}
         exchange = ""
@@ -222,6 +225,11 @@ class ConversationWorkflow:
             parts.append(f"历史主题（仅供引用）：{previous}")
         if state.get("last_chat_exchange"):
             parts.append(f"最近对话：\n{state['last_chat_exchange']}")
+        # 保留旧页顺序，使“缩短第二页标题”等编辑要求能定位到页面。
+        if state["prior_outline"]:
+            outline = state["prior_outline"]
+            titles = "、".join(slide["title"] for slide in outline["slides"])
+            parts.append(f"已有大纲：{outline['title']}，依次为：{titles}")
         parts.append(f"本轮用户要求：{state['question']}")
         return "\n".join(parts)
 
@@ -235,16 +243,20 @@ class ConversationWorkflow:
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
-        # 先检查是否还有一步需要用户选择。正文和卡片由同一个结果发送，选择前暂停。
+        # 两条入口（新消息、原任务恢复）都在这里保存正文。下一轮沿用 prior_inputs，
+        # 不再依赖最近一条聊天摘录，也不会把 waiting_question 当成正文。
+        inputs = conversation_points(previous=state["prior_inputs"], outline=state["prior_outline"],
+                                     user_message=state["user_message"], user_quotes=plan.user_quotes,
+                                     reply=plan.reply)
+        update = {"analysis": data, "prior_inputs": inputs}
         if plan.clarification:
             question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
                         "options": plan.options, "allow_free_text": True}
-            return {"analysis": data, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
+            return {**update, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
                     "question_kind": "clarification", "waiting_question": question}
         if plan.source_mode == "chat":
-            # 纯文字答复已完成，本轮可以直接结束。
-            return {"analysis": data, "status": "completed", "message": plan.reply, "waiting_question": None}
-        return {"analysis": data, "status": "running", "waiting_question": None, "question_kind": None}
+            return {**update, "status": "completed", "message": plan.reply, "waiting_question": None}
+        return {**update, "status": "running", "waiting_question": None, "question_kind": None}
 
     @staticmethod
     def _route_analysis(state: MaterialCollectionState) -> str:
@@ -467,7 +479,7 @@ class ConversationWorkflow:
         """只使用指定文件或网页时，以请求提供的资料数为目标。"""
         analysis = state["analysis"] or {}
         plan = analysis.get("plan") or {}
-        if plan.get("source_mode") in {"file", "skill"}:
+        if plan.get("source_mode") in {"file", "skill", "existing"}:
             return 1
         if state["web"] and state["web"].get("provided_urls_only"):
             supplied = provided_web_candidates(state["question"])
@@ -584,7 +596,10 @@ class ConversationWorkflow:
         answer = ask_user(UserQuestion(**{**data, "options": tuple(data["options"])}))
         # 需求澄清的自由回答补入问题，再让路由回到分析节点。
         if state["question_kind"] == "clarification":
-            return {"question": ConversationWorkflow._clarified_question(state["question"], data["question"], answer), "status": "running",
+            # 点击选项只确定范围。原任务恢复和聊天框续轮遵守相同的正文规则。
+            return {"user_message": "" if answer in data["options"] else answer,
+                    "question": ConversationWorkflow._clarified_question(state["question"], data["question"], answer),
+                    "status": "running",
                     "waiting_question": None, "question_kind": None}
         # 用户选择自行提供资料：先结束本轮，等待后续资料接入。
         if answer == "provide_materials":

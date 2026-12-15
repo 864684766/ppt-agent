@@ -33,3 +33,31 @@ def web_summary_points(*, extractions: Sequence[Mapping[str, Any]]) -> list[Mate
             result.append(MaterialInputPoint(point_id=f"web:{source_id}:{index}", content=point["content"],
                           references=[MaterialReference(kind="web", source_id=source_id)]))
     return result
+
+def conversation_points(*, previous: list[dict], outline: dict | None, user_message: str,
+                        user_quotes: list[str], reply: str | None) -> list[dict]:
+    """合并已有资料、旧大纲、当前用户摘录和助手正文，返回供图保存的独立列表。
+
+    previous 保留原始引用。outline 只补入无法从旧要点还原的正文。
+    user_message 必须是未拼接追问的本轮输入，reply 不包含单独的卡片字段。
+    """
+    points = list(previous)
+    seen = {point["content"] for point in points}
+    # 仅收录能在用户原话中找到的片段，防止把模型自行补写的内容标成用户提供。
+    quotes = [quote.strip() for quote in user_quotes if quote.strip() in user_message]
+    bullets = [bullet["content"] for slide in (outline or {}).get("slides", [])
+               for bullet in slide["bullets"]]
+    # chat 答复按段落保留。追问、选项以及任务进度都不从工作流 message 中读取。
+    paragraphs = (reply or "").splitlines()
+    for kind, fragments in (("outline", bullets), ("user", quotes), ("assistant", paragraphs)):
+        for fragment in fragments:
+            content = fragment.strip()
+            if not content or content in seen:
+                continue
+            seen.add(content)
+            # 同类对话共用来源编号，每条要点单独编号，不伪造网页地址或文件块。
+            points.append(MaterialInputPoint(
+                point_id=f"{kind}:{len(points) + 1}", content=content,
+                references=[MaterialReference(kind=kind, source_id=kind)],
+            ).model_dump())
+    return points

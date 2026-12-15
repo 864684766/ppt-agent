@@ -6,9 +6,9 @@ from models.outlines.presentation_outline import PresentationOutline
 
 
 class MaterialReference(BaseModel):
-    """一个网页或文件正文位置；文件块编号必须与所属文件一起使用。"""
+    """一处资料或对话来源；文件块编号必须与所属文件一起使用。"""
 
-    kind: Literal["web", "file", "skill"] = Field(description="来源类型：web网页、file文件或skill技能指导形成的要点。")
+    kind: Literal["web", "file", "skill", "user", "assistant", "outline"] = Field(description="来源类型：web网页、file文件、skill技能、user用户原文、assistant助手答复、outline无原始要点的旧大纲。")
     source_id: str = Field(min_length=1, description="调用方本次分配的来源标识；网页可用candidate_id，不代表资料库登记。")
     block_ids: list[str] = Field(default_factory=list, description="文件原文块编号；网页为空。")
 

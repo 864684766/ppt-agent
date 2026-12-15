@@ -42,25 +42,26 @@ class RequestAnalysisAgent:
             if skill_plan:
                 return RequestAnalysisResult(status="completed", plan=skill_plan, error_code=None,
                                              message="已匹配大纲技能。")
-            messages = [("system", self._prompt), ("human", json.dumps(payload, ensure_ascii=False))]
+            request = ("human", json.dumps(payload, ensure_ascii=False))
             try:
-                result = await self._model.ainvoke(messages)
+                result = await self._model.ainvoke([("system", self._prompt), request])
             except OutputParserException as error:
+                # 仅解析失败才恢复一次。没有历史要点也可能有本轮正文，不需要重新选择来源。
                 logger.warning("event=request_analysis_format_retry error_location=%s", safe_error_location(error))
                 if not self._recovery_prompt.strip():
                     raise
-                reply = await self._chat_model.ainvoke([("system", self._recovery_prompt), messages[1]])
+                reply = await self._chat_model.ainvoke([("system", self._recovery_prompt), request])
                 result = self._read_recovered_plan(reply.text)
-            if not isinstance(result, RequestAnalysis):
-                raise ValueError("模型未返回有效需求分析计划。")
-            if result.source_mode == "skill":
-                raise ValueError("技能不在本轮可选择的目录内。")
-            if not has_file and result.source_mode in {"file", "both"} and not result.clarification:
-                raise ValueError("计划需要未提供的文件。")
-            if result.source_mode == "existing" and (not previous_points or has_file):
-                raise ValueError("本轮无法仅使用历史资料。")
-            if allow_web is False and result.source_mode in {"web", "both"}:
-                raise ValueError("计划违反联网限制。")
+
+            # 模型判断内容是否足够，程序只检查技能、附件和联网的执行边界。
+            if not isinstance(result, RequestAnalysis) or result.source_mode == "skill":
+                raise ValueError("计划无效或技能未经目录确认。")
+            if not has_file and result.source_mode in {"file", "both"}:
+                result = RequestAnalysis(source_mode="undetermined", clarification="请上传本轮需要使用的文件。")
+            elif allow_web is False and result.source_mode in {"web", "both"}:
+                result = RequestAnalysis(source_mode="undetermined", clarification="当前禁止联网，请提供需要补充的资料。")
+            elif has_file and result.source_mode == "existing":
+                result = RequestAnalysis(source_mode="undetermined", clarification="需要使用本轮上传的文件吗？")
         except Exception as error:
             # 安全日志只包含类型和位置；不输出消息、提示词或模型原文。
             logger.error("event=request_analysis_failed error_location=%s", safe_error_location(error))
@@ -100,7 +101,7 @@ class RequestAnalysisAgent:
 
     @staticmethod
     def _read_recovered_plan(text: str) -> RequestAnalysis:
-        """读取明确的最终选择；无有效选项时由调用方报告分析失败。"""
+        """读取明确的最终选择；无法识别时询问用户。"""
         lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip() != "```"]
         if lines and lines[0] == "chat" and len(lines) > 1:
             # 格式恢复提示约定首行是模式，其余行是给用户的回复。保留多行正文的换行。
@@ -108,10 +109,13 @@ class RequestAnalysisAgent:
         if len(lines) >= 2 and lines[-2] == "ask":
             return RequestAnalysis(source_mode="undetermined", execution_order="undetermined",
                 clarification=lines[-1])
+        # 恢复模式的 existing 后可附逐行摘录，沿用正常流程的原文校验。
+        if lines and lines[0] == "existing":
+            return RequestAnalysis(source_mode="existing", user_quotes=lines[1:])
         choice = lines[-1].strip("`* ") if lines else ""
-        orders = {"existing": "single", "web": "single", "file": "single",
+        orders = {"web": "single", "file": "single",
                   "parallel": "parallel", "file_then_web": "file_then_web"}
         if choice not in orders:
-            raise ValueError("恢复结果未选择有效资料来源。")
+            return RequestAnalysis(source_mode="undetermined", clarification="请说明希望整理的内容或资料来源。")
         return RequestAnalysis.model_validate({"source_mode": "both" if choice in {"parallel", "file_then_web"} else choice,
             "execution_order": orders[choice], "clarification": None})

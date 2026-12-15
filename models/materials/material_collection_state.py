@@ -18,11 +18,12 @@ class MaterialCollectionReport(TypedDict):
 class MaterialCollectionState(TypedDict):
     """图节点通过字典读写状态，原始附件只保存在当前进程检查点。"""
 
-    question: str  # 用户需求。
+    question: str  # 用户需求，澄清时含原问题和追问。
+    user_message: str  # 本轮自由输入，用于核对用户原文，点选卡片时为空。
     last_chat_exchange: str  # 最近普通对话的用户问题与助手答复摘录，用于解释简短确认。
     prior_topic: str  # 初始主题，仅在本轮引用已有内容时作为背景；首轮为空。
     prior_outline: dict[str, Any] | None  # 最近一版已有大纲；明确追加计划时复用原页。
-    prior_inputs: list[dict[str, Any]]  # 上一轮累计的提炼要点和引用；不包含文件字节或网页原文。
+    prior_inputs: list[dict[str, Any]]  # 跨轮累计的资料及本轮已确认的对话正文和引用；不包含文件字节或网页原文。
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
     file_sources: dict[str, str]  # 累计文件来源编号与文件名，用于区分多个附件的块编号。
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。

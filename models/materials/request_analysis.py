@@ -14,7 +14,8 @@ class RequestAnalysis(BaseModel):
     """资料来源和顺序建议；不是工具调用或已经执行的工作流。"""
 
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
-    source_mode: Literal["file", "web", "both", "existing", "skill", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料、领域技能，直接对话或尚不能确定。")
+    source_mode: Literal["file", "web", "both", "existing", "skill", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、领域技能，直接对话或尚不能确定。")
+    user_quotes: list[str] = Field(default_factory=list, description="本轮用户提供的可展示原文片段，排除操作要求和选项，默认空列表。")
     reply: str | None = Field(default=None, min_length=1, description="chat 已能回答的正文，可同时带上后续选择问题。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(default="single", description="单一来源、两者并行、先文件后网页或尚不能确定；单一来源由程序补全。")
     options: list[str] = Field(default_factory=list, max_length=MAX_OPTIONS, description="需要用户选择时的候选回答，按展示顺序填写。开放追问默认为空。")
