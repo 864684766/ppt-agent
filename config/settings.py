@@ -85,7 +85,9 @@ class Settings(BaseSettings):
 
     # 仅控制向SSE客户端展示标准推理内容，不改变模型自身是否开启推理。
     llm_show_thinking: bool = Field(default=False, description="是否在SSE中展示LangChain标准推理内容，默认关闭；供应商未返回时不会产生事件。")
-    langsmith_tracing: bool = Field(default=False, description="是否向LangSmith发送隐藏输入输出的追踪，默认关闭。")
+    langsmith_tracing: bool = Field(default=False, description="是否启用 LangSmith 请求追踪，默认关闭。")
+    langsmith_hide_inputs: bool = Field(default=True, description="追踪时隐藏输入正文，默认隐藏。")
+    langsmith_hide_outputs: bool = Field(default=True, description="追踪时隐藏输出正文，默认隐藏。")
     langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", description="LangSmith工作区所在区域的API地址。")
     langsmith_api_key: SecretStr = Field(default=SecretStr(""), description="LangSmith API密钥，仅本地配置；启用追踪时必填。")
     langsmith_agent_id: str = Field(default="", description="LangSmith已注册Agent的实际标识；启用追踪时必填。")

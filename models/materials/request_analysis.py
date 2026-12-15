@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class OutlineSkillChoice(BaseModel):
     """需求分析第一步的内部结果，仅可选择本轮目录中的一个编号。"""
-    skill_id: str | None = Field(description="可按本轮要求指导大纲的技能编号，没有匹配则为 null。")
+    skill_id: str | None = Field(min_length=1, description="本轮目录中匹配的技能编号，无匹配时必须明确返回 null。")
 
 
 class RequestAnalysis(BaseModel):
@@ -15,7 +15,7 @@ class RequestAnalysis(BaseModel):
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
     source_mode: Literal["file", "web", "both", "existing", "skill", "undetermined"] = Field(description="本轮使用文件、网页、两者、已继承的资料、领域技能，或尚不能确定。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(default="single", description="单一来源、两者并行、先文件后网页或尚不能确定；单一来源由程序补全。")
-    clarification: str | None = Field(description="需要用户回答的问题；不需要询问时为null。")
+    clarification: str | None = Field(default=None, description="需要用户回答的问题，无需询问时可省略。")
 
     @model_validator(mode="before")
     @classmethod

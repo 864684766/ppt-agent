@@ -10,7 +10,7 @@ from config.settings import Settings
 
 
 class LangSmithTracing:
-    """仅在请求上下文中启用追踪；隐藏输入与输出，客户端由应用关闭。"""
+    """仅在请求上下文中启用追踪，按配置分别隐藏输入和输出，客户端由应用关闭。"""
 
     def __init__(self, settings: Settings) -> None:
         self._enabled = settings.langsmith_tracing
@@ -22,7 +22,8 @@ class LangSmithTracing:
             self._client = Client(api_url=settings.langsmith_endpoint,
                                   api_key=settings.langsmith_api_key.get_secret_value(),
                                   workspace_id=settings.langsmith_workspace_id or None,
-                                  hide_inputs=True, hide_outputs=True)
+                                  hide_inputs=settings.langsmith_hide_inputs,
+                                  hide_outputs=settings.langsmith_hide_outputs)
             self._address = AgentAddress(kind="AGENT", id=settings.langsmith_agent_id,
                                          environment=settings.langsmith_agent_environment.upper())  # type: ignore[typeddict-item]
 

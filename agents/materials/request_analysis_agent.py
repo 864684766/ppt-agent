@@ -85,11 +85,12 @@ class RequestAnalysisAgent:
         candidates = {item["skill_id"]: item["description"] for item in listing["items"]}
         if not candidates or payload["has_file"] or provided_web_candidates(payload["message"]):
             return None
-        prompt = self._skill_prompt + json.dumps(OutlineSkillChoice.model_json_schema(), ensure_ascii=False)
+        # 提示词只展示期望的答案。完整 Schema 容易被模型照抄，返回值仍由 LangChain 校验。
         selector = self._chat_model.with_structured_output(OutlineSkillChoice, method="json_mode")
-        reply = await selector.ainvoke([("system", prompt), ("human", json.dumps(
+        choice = await selector.ainvoke([("system", self._skill_prompt), ("human", json.dumps(
             {**payload, "本轮技能目录": candidates}, ensure_ascii=False))])
-        choice = OutlineSkillChoice.model_validate(reply)
+        if not isinstance(choice, OutlineSkillChoice):
+            raise ValueError("模型未返回有效的技能选择。")
         if choice.skill_id is None:
             return None
         if choice.skill_id not in candidates:

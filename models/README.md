@@ -211,7 +211,7 @@ FileExtraction.failure_reason包含processing_failed：未知文件读取或批�
 
 MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_collection_state.py，由资料图在内存检查点创建：记录问题、可选附件、网页与文件阶段结果、汇总输入与报告、状态和待回答问题；附件字节只在内存，非HTTP契约。
 
-需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；单来源顺序和是否询问由程序确定；资料工作流使用它选择分支，不保证意图理解准确，尚未接入HTTP。
+需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；单来源顺序由程序补全，clarification 默认 None，来源未确定时必填。内部 OutlineSkillChoice 只接收目录编号或明确的 null，由需求分析 Agent 校验编号并选择后续分支。
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 

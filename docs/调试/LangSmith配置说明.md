@@ -8,7 +8,7 @@
 4. 按账号区域的官方设置说明配置 LANGSMITH_ENDPOINT；填写 LANGSMITH_TRACING、LANGSMITH_API_KEY、LANGSMITH_AGENT_ID 和 LANGSMITH_AGENT_ENVIRONMENT。本机环境使用 local。
 5. 不同时设置旧的 LANGSMITH_PROJECT、LANGCHAIN_PROJECT、LANGCHAIN_SESSION；Agent ID 必须是页面显示的实际 ID，不是自行猜测的显示名称。
 
-当前程序尚未接入追踪初始化；Settings 读取 .env 不会自动向 SDK 导出这些变量。仅配置文件或请求 /health 不会产生本项目的模型追踪；后续接入后才验证首次 trace。在 LangSmith 选择该 Agent 的 Tracing，并切换到 Local 查看。
+启动时客户端读取 LANGSMITH_HIDE_INPUTS 和 LANGSMITH_HIDE_OUTPUTS，默认均为 true。分别设为 false 可上传输入或输出正文，可能包含问题、提示词、附件内容和工具结果。修改后重启后端，发送一条测试消息，在 Tracing 选择配置的环境，按时间打开新 Trace，查看 list_skills 后的模型节点。检查 Inputs、Outputs 和解析错误，比较该节点的 Token 和耗时。
 
 官方依据：
 
