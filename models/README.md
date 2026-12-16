@@ -171,7 +171,7 @@ request_id、operation_id等是diagnostics管理的运行上下文与日志摘�
 
 ## 资料工作流与大纲
 
-网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据；`WebPageExtraction` 是单页模型提炼，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
+网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据；`WebPageSelection` 保存模型返回的要点文字与链接地址，Agent 绑定当前网页编号后生成 `WebPageExtraction`，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
 
 网页内容包含最多100条静态链接links；ResearchState的max_pages限制读取次数，effective_count统计模型要点引用的来源数，summary.follow_links记录已读页面编号及其实际链接。该计数不保证事实可靠，也不保证识别语义转载。
 

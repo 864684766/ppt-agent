@@ -1,6 +1,6 @@
 """网页正文整理的结构化结果；候选编号仅关联本次搜索，不是资料库编号。"""
 
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -25,6 +25,13 @@ class WebContentIssue(BaseModel):
     type: Literal["content_gap", "source_conflict", "version_issue", "source_requirement"] = Field(description="问题类别：内容缺失、来源冲突、版本问题或来源要求。")
     message: str = Field(min_length=1, description="面向用户解释问题及需要补充或核实的内容。")
     candidate_ids: list[str] = Field(description="涉及的真实网页编号；整体缺口可为空。")
+
+
+class WebPageSelection(BaseModel):
+    """单页模型输出，网页编号由调用方从当前分段绑定。"""
+
+    points: list[Annotated[str, Field(min_length=1)]] = Field(description="当前正文段中与问题相关的要点，每条为一段文字。")
+    follow_links: list[str] = Field(description="从本页链接中选出的后续文章地址。")
 
 
 class WebPageExtraction(BaseModel):

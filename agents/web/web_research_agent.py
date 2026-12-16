@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation, operation_scope
 from models.web.research_contract import SearchPlan, SearchReview
 from models.web.search_web_contract import WebSearchItem
-from models.web.web_research_summary import WebFollowLink, WebPageExtraction, WebSummaryPoint
+from models.web.web_research_summary import WebFollowLink, WebPageExtraction, WebPageSelection, WebSummaryPoint
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ class WebResearchAgent:
         self._tool = search_tool
         self._planner = model.with_structured_output(SearchPlan, method="json_mode")
         self._reviewer = model.with_structured_output(SearchReview, method="json_mode")
-        self._page_model = model.with_structured_output(WebPageExtraction, method="json_mode")
+        self._page_model = model.with_structured_output(WebPageSelection, method="json_mode")
         self._query_prompt, _, self._query_recovery_prompt = query_prompt.partition("## 搜索词格式恢复")
         self._review_prompt, _, self._selection_prompt = review_prompt.partition("## 候选编号恢复")
         self._page_prompt = page_prompt
@@ -176,8 +176,9 @@ class WebResearchAgent:
     @log_operation("agent.web_research_extract_page")
     async def extract_page(self, *, question: str, page: dict) -> WebPageExtraction:
         """提炼一篇网页；校验来源和后续链接确实来自本页。"""
-        # 动态数据单独追加，不参与提示词模板替换。
-        prompt = self._page_prompt + "\n用户要求：" + question + "\n网页数据：" + json.dumps(page, ensure_ascii=False)
+        # 来源编号留在程序内，模型只需要阅读本段内容和候选链接。
+        model_page = {key: value for key, value in page.items() if key != "candidate_id"}
+        prompt = self._page_prompt + "\n用户要求：" + question + "\n网页数据：" + json.dumps(model_page, ensure_ascii=False)
         try:
             try:
                 result = await self._invoke_with_retry(prompt)
@@ -187,16 +188,17 @@ class WebResearchAgent:
         except OutputParserException:
             # 只恢复当前段，允许引用实际原句和本页链接，避免再次依赖 JSON。
             logger.warning("event=webpage_extraction_quote_retry segment=%s", page.get("segment_index"))
-            result = await self._extract_quotes(question, page)
-        if not isinstance(result, WebPageExtraction):
+            return await self._extract_quotes(question, page)
+        if not isinstance(result, WebPageSelection):
             raise ValueError("模型未返回有效的单页提炼结果。")
         page_id = page["candidate_id"]
-        if any(set(point.candidate_ids) != {page_id} for point in result.points):
-            raise ValueError("单页要点引用了其他网页编号。")
+        # 每次提炼只读一页，直接绑定该页编号；仅接受随本段实际提供的链接。
         links = {link["url"] for link in page["links"]}
-        result.follow_links = [item for item in result.follow_links
-                               if item.candidate_id == page_id and item.url in links][:10]
-        return result
+        selected_urls = [url for url in dict.fromkeys(result.follow_links) if url in links][:10]
+        return WebPageExtraction(
+            points=[WebSummaryPoint(content=content, candidate_ids=[page_id]) for content in result.points],
+            follow_links=[WebFollowLink(candidate_id=page_id, url=url) for url in selected_urls],
+        )
 
     async def _extract_quotes(self, question: str, page: dict) -> WebPageExtraction:
         """读取逐行摘录，程序核对原文并绑定来源；无法核对时明确报告格式故障。"""
