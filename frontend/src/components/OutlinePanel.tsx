@@ -4,6 +4,7 @@ import type { Outline } from '../api/contracts'
 import { Button } from './ui/button'
 
 export function OutlinePanel({ outline, draft, busy, notice, onChange }: { outline: Outline; draft: boolean; busy: boolean; notice: string; onChange: (outline: Outline) => void }) {
+  // 生成期间暂停编辑，保留本轮的合并基准。
   // 保留页面角色及来源编号，只更新用户修改的文字。
   function updateSlide(index: number, update: (slide: Outline['slides'][number]) => Outline['slides'][number]) {
     onChange({ ...outline, slides: outline.slides.map((slide, position) => position === index ? update(slide) : slide) })

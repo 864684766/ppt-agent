@@ -593,8 +593,9 @@ class WebResearchWorkflow:
                 state["effective_count"] = len(source_ids)
                 state["needs_summary"] = False
                 state["summary_deferred"] = True
-                logger.info("event=research_summary_deferred pages=%d points=%d",
-                            len(state["page_extractions"]), len(extracted))
+                # 到达此分支时网页提炼已结束，读取下标含失败和重复页，有要点的来源按编号去重。
+                logger.info("event=research_summary_deferred attempted=%d usable=%d failed=%d points=%d",
+                            state["read_index"], len(source_ids), len(state["read_failures"]), len(extracted))
         return finalize_research(state, question_id=uuid4().hex)
 
     # 保持已有Python调用入口；实现与工作流编排分离。

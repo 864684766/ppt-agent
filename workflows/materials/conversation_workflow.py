@@ -3,6 +3,7 @@
 from uuid import uuid4
 import asyncio
 import logging
+import re
 from collections.abc import Set
 from typing import cast
 
@@ -23,11 +24,12 @@ from domain.materials.material_outline_draft import draft_from_material_points
 from domain.presentations.visual_data import visual_kind
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 from models.materials.material_summary import MaterialMergedPoint, MaterialReference, MaterialSummary
-from domain.materials.material_summary_inputs import conversation_points, file_summary_points, web_summary_points
+from domain.materials.material_summary_inputs import outline_input_points, file_summary_points, web_summary_points
 from domain.web.provided_web_addresses import provided_web_candidates
+from models.materials.request_analysis import RequestAnalysis, RequestAnalysisResult
 from models.interaction.user_question import UserQuestion
 from models.materials.file_extraction import FileExtraction
-from models.materials.material_collection_state import MaterialCollectionState
+from models.materials.material_collection_state import MaterialCollectionState, TopicMaterials
 from models.materials.material_summary import MaterialInputPoint
 from workflows.materials.outline_preview import publish_outline_preview
 from workflows.interaction.ask_user import ask_user
@@ -129,7 +131,8 @@ class ConversationWorkflow:
         file_sources = dict(previous_materials.get("file_sources", {}))
         source_id = None
         if file_name is not None:
-            source_id = "uploaded_file" if not file_sources else f"uploaded_file_{thread_id}"
+            # 同一会话每轮上传的文件独立编号，切换主题后也能追加到同一份大纲。
+            source_id = f"uploaded_file_{thread_id}"
             file_sources[source_id] = file_name
         return {
             # 当前需求和意图分析结果。
@@ -137,12 +140,12 @@ class ConversationWorkflow:
             "user_message": user_message,
             "allow_web": allow_web,
             "analysis": None,
-            "outline_mode": previous_materials.get("outline_mode", "continue"),
             "question_kind": None,
             "use_current": False,
             # 续轮继承的资料与本轮文件标识。
             "prior_topic": previous_materials.get("prior_topic", ""),
             "last_chat_exchange": previous_materials.get("last_chat_exchange", ""),
+            "topic_materials": previous_materials.get("topic_materials", {}),
             "prior_inputs": previous_materials.get("prior_inputs", []),
             "prior_outline": previous_materials.get("prior_outline"),
             "prior_pages": previous_materials.get("prior_pages", []),
@@ -177,15 +180,12 @@ class ConversationWorkflow:
         # 已完成、中断或等待用户的轮次可以作为新一轮的资料起点；运行中等状态不能续接。
         if previous.get("status") not in {"completed", "interrupted", "awaiting_user"}:
             raise PreviousMaterialTaskNotFound
-        # 先用更早轮次继承来的网页建立“网页编号 -> 页面元数据”的字典。
-        # 字典键唯一，方便下一步按同一编号覆盖；这里保存的不是网页正文。
-        pages = {page["candidate_id"]: page for page in previous.get("prior_pages", [])}
-        # 再加入上一轮新读取的网页。相同编号以较新的一轮为准；没有网页结果时使用空字典。
-        pages.update({page["candidate_id"]: page for page in (previous.get("web") or {}).get("pages", [])})
-        # 已有原始主题时继续沿用；上一轮是首轮时，它的question就是最初主题。
-        topic = previous.get("prior_topic") or previous["question"]
-        # 优先继承上一轮生成的汇总输入和大纲；为空时回退到它继承的旧资料。
-        # values()取出合并后的页面并转回列表；文件来源映射用于之后定位文件块。
+        active_topic = previous.get("prior_topic") or (previous.get("outline") or {}).get("title", "")
+        active_materials = self._snapshot_materials(previous)
+        # 每轮只保存当前主题的最新一份资料，其余主题沿用原快照。
+        topic_materials = dict(previous.get("topic_materials", {}))
+        if active_topic and (active_materials["prior_inputs"] or active_materials["prior_outline"]):
+            topic_materials[active_topic] = active_materials
         # 聊天框按上一轮编号提交。仅在该检查点正等待需求澄清时绑定这次回答。
         clarification_context = {}
         if previous["status"] == "awaiting_user" and previous.get("question_kind") == "clarification":
@@ -203,9 +203,16 @@ class ConversationWorkflow:
             exchange = f"用户：{previous['question'][-600:]}\n助手：{previous['message'][-1200:]}"
         elif clarification_context:
             exchange = previous.get("last_chat_exchange", "")
-        # 新主题尚未生成时续轮仍需要替换前端旧大纲；成功后下一轮恢复正常续编。
-        outline_mode = "new" if previous.get("outline_mode") == "new" and not previous.get("outline") else "continue"
-        return {**clarification_context, "outline_mode": outline_mode, "last_chat_exchange": exchange, "prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
+        return {**clarification_context, **active_materials, "last_chat_exchange": exchange,
+                "prior_topic": active_topic, "topic_materials": topic_materials}
+
+    @staticmethod
+    def _snapshot_materials(previous: dict) -> TopicMaterials:
+        """从上一轮状态提取主题资料与来源定位，供续轮复用。"""
+        pages = {page["candidate_id"]: page for page in previous.get("prior_pages", [])}
+        # 重新读取同一页时保留最新来源信息。
+        pages.update({page["candidate_id"]: page for page in (previous.get("web") or {}).get("pages", [])})
+        return {"prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
                 "prior_outline": previous.get("outline") or previous.get("prior_outline"),
                 "prior_pages": list(pages.values()), "file_sources": previous.get("file_sources", {})}
 
@@ -220,12 +227,14 @@ class ConversationWorkflow:
         return f"{request}\n助手追问：{clarification}\n用户回答：{answer}"
 
     @staticmethod
-    def _turn_question(state: MaterialCollectionState) -> str:
+    def _turn_question(state: MaterialCollectionState, *, for_analysis: bool = False) -> str:
         """根据 state 组装意图分析输入。首轮直接返回用户请求，续轮将旧主题标为参考背景。"""
         previous = state["prior_topic"]
         parts = []
         if previous:
-            parts.append(f"历史主题（仅供引用）：{previous}")
+            parts.append(f"当前主题：{previous}")
+        if for_analysis and state["topic_materials"]:
+            parts.append("历史主题列表：" + "、".join(state["topic_materials"]))
         if state.get("last_chat_exchange"):
             parts.append(f"最近对话：\n{state['last_chat_exchange']}")
         # 保留旧页顺序，使“缩短第二页标题”等编辑要求能定位到页面。
@@ -239,38 +248,25 @@ class ConversationWorkflow:
     async def _analyze(self, state: MaterialCollectionState) -> dict:
         """先判断需求；分析失败直接中断，不进入资料收集。"""
         notify_progress("analyze")
-        outcome = await self._request.analyze(message=self._turn_question(state), has_file=state["file_name"] is not None,
-                                              allow_web=state["allow_web"],
-                                              previous_points=tuple(item["content"] for item in state["prior_inputs"]))
+        outcome = await self._analyze_request(state)
         data = outcome.model_dump()
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
-        # 新主题与旧大纲分开，保留本轮澄清后的完整问题供搜索和汇总使用。
-        if plan.topic_relation == "new":
-            state = {**state, "prior_topic": "", "last_chat_exchange": "", "prior_inputs": [],
-                     "prior_outline": None, "prior_pages": [], "file_sources": {
-                         state["file_source_id"]: state["file_name"]} if state["file_source_id"] else {},
-                     "outline_mode": "new"}
-        if state["outline_mode"] == "new":
-            # 在任何预览前通知前端，新主题的结果应替换旧大纲。
-            notify_progress("outline_replace")
-        # 两条入口（新消息、原任务恢复）都在这里保存正文。下一轮沿用 prior_inputs，
-        # 不再依赖最近一条聊天摘录，也不会把 waiting_question 当成正文。
-        inputs = conversation_points(previous=state["prior_inputs"], outline=state["prior_outline"],
-                                     user_message=state["user_message"], user_quotes=plan.user_quotes,
-                                     reply=plan.reply)
-        update = {"analysis": data, "prior_inputs": inputs, "prior_topic": state["prior_topic"],
-                  "last_chat_exchange": state["last_chat_exchange"], "prior_outline": state["prior_outline"],
-                  "prior_pages": state["prior_pages"], "file_sources": state["file_sources"],
-                  "outline_mode": state["outline_mode"]}
         if plan.clarification:
+            # 追问期间保留主题与资料。用户确认后再选择本轮资料。
             question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
                         "options": plan.options, "allow_free_text": True}
-            return {**update, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
+            return {"analysis": data, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
                     "question_kind": "clarification", "waiting_question": question}
         if plan.source_mode == "chat":
-            return {**update, "status": "completed", "message": plan.reply, "waiting_question": None}
+            # 只有交互问答留在聊天区。正文由后续大纲节点产出。
+            return {"analysis": data, "status": "completed", "message": plan.reply, "waiting_question": None}
+        selected_materials = self._select_topic_materials(state, plan)
+        inputs = outline_input_points(previous=selected_materials["prior_inputs"],
+                                      outline=selected_materials["prior_outline"], user_message=state["user_message"],
+                                      user_quotes=plan.user_quotes)
+        update = {**selected_materials, "analysis": data, "prior_inputs": inputs}
         if plan.source_mode == "existing" and not inputs and not plan.skill_id:
             # 没有正文不能直接汇总。可联网时获取资料，禁止联网时请用户明确补充。
             if state["allow_web"] is False:
@@ -280,6 +276,38 @@ class ConversationWorkflow:
                         "question_kind": "clarification", "waiting_question": question}
             data["plan"]["source_mode"] = "web"
         return {**update, "status": "running", "waiting_question": None, "question_kind": None}
+
+    async def _analyze_request(self, state: MaterialCollectionState) -> RequestAnalysisResult:
+        """检查明确缺少对象的整理指令，其余语义判断交给意图分析 Agent。"""
+        # 只匹配本轮用户原话。提供了明确对象、点选选项或上传资料时照常分析。
+        if not state["file_name"] and re.fullmatch(
+            r"(?:请)?(?:帮我|给我)?(?:整理|做|生成|列)(?:一下|成|出)?(?:一份|一个|个)?\s*(?:PPT\s*)?大纲(?:吧|一下)?[。？?！!]*",
+            state["user_message"].strip(), re.IGNORECASE,
+        ):
+            return RequestAnalysisResult(status="completed", error_code=None, message="需要确认整理对象。",
+                plan=RequestAnalysis(source_mode="undetermined", clarification="你希望把哪个话题或哪段内容整理成大纲？"))
+        return await self._request.analyze(
+            message=self._turn_question(state, for_analysis=True), has_file=state["file_name"] is not None,
+            allow_web=state["allow_web"], previous_points=tuple(item["content"] for item in state["prior_inputs"]))
+
+    @staticmethod
+    def _select_topic_materials(state: MaterialCollectionState, plan: RequestAnalysis) -> dict:
+        """按计划选择本轮资料。点回历史主题时使用该主题的来源定位。"""
+        topic = plan.topic.strip()
+        if plan.topic_relation == "new":
+            # 新主题只接收本轮正文和附件，其他主题的快照留待明确点回。
+            materials = TopicMaterials(prior_inputs=[], prior_outline=None, prior_pages=[], file_sources={})
+        elif topic in state["topic_materials"] and topic != state["prior_topic"]:
+            materials = state["topic_materials"][topic]
+        else:
+            materials = TopicMaterials(prior_inputs=state["prior_inputs"], prior_outline=state["prior_outline"],
+                                       prior_pages=state["prior_pages"], file_sources=state["file_sources"])
+        file_sources = dict(materials["file_sources"])
+        if state["file_source_id"]:
+            file_sources[state["file_source_id"]] = state["file_name"]
+        # 后续搜索和汇总只读取当前主题，最近问答仅在意图分析时用于理解上下文。
+        active_topic = topic or (state["prior_topic"] if plan.topic_relation == "continue" else "")
+        return {**materials, "prior_topic": active_topic, "file_sources": file_sources, "last_chat_exchange": ""}
 
     @staticmethod
     def _route_analysis(state: MaterialCollectionState) -> str:
@@ -295,7 +323,7 @@ class ConversationWorkflow:
         if not analysis or not analysis.get("plan"):
             raise ValueError("需求分析未生成可执行计划。")
         plan = analysis["plan"]
-        # 目前技能是单独的来源分支，读取技能后再由技能节点决定是否需要汇总。
+        # 技能编号独立于资料来源：先读技能，再按来源计划读取网页、文件或汇总。
         if plan.get("skill_id"):
             return "skill"
         # 已有资料可满足要求时，跳过新的网页和文件读取，直接整理。
@@ -353,7 +381,8 @@ class ConversationWorkflow:
         for page in copy.slides:
             bullets = []
             for content in page.bullets:
-                point_id = f"skill:{skill_id}:{len(inputs) + 1}"
+                # 同一技能可为多个话题起草，每条新内容单独编号。
+                point_id = f"skill:{uuid4().hex}"
                 inputs.append(MaterialInputPoint(point_id=point_id, content=content,
                     references=[MaterialReference(kind="skill", source_id=skill_id)]))
                 bullets.append(OutlineBullet(content=content, point_ids=[point_id]))
@@ -375,13 +404,14 @@ class ConversationWorkflow:
             if self._read_skill is None:
                 raise ValueError("缺少技能读取工具。")
             skill = await self._read_skill.ainvoke({"skill_id": skill_id})
-            first_turn = not (state["prior_inputs"] or state["prior_outline"] or state["prior_topic"])
-            if first_turn and plan["source_mode"] in {"existing", "skill"} and not visual_kind(state["question"]):
+            first_turn = not (state["prior_inputs"] or state["prior_outline"])
+            if first_turn and plan["source_mode"] == "existing" and not visual_kind(state["question"]):
                 return await self._skill_first_outline(self._turn_question(state), skill["content"], skill_id)
             notes = await self._summary.prepare_skill_notes(self._turn_question(state), skill["content"])
-            inputs = [{"point_id": f"skill:{skill_id}:{i}", "content": note,
+            # 来源仍关联同一技能，新增要点各自拥有独立编号。
+            inputs = [{"point_id": f"skill:{uuid4().hex}", "content": note,
                        "references": [{"kind": "skill", "source_id": skill_id, "block_ids": []}]}
-                      for i, note in enumerate(notes, 1)]
+                      for note in notes]
             return {"skill_inputs": inputs}
         except Exception as error:
             logger.error("event=outline_skill_failed skill=%s location=%s", skill_id, safe_error_location(error))
@@ -400,13 +430,13 @@ class ConversationWorkflow:
         """先收集网页，不让网页子图提前询问；子图编号独立于上层编号。"""
         task_id = config["configurable"]["thread_id"]
         try:
-            # 只有本轮明确提供的地址可以触发直接读取；前轮主题仅用于搜索上下文。
+            # 只有本轮提供的地址能触发直接读取，主题名称只用于帮助生成搜索词。
             question = state["question"]
-            if state["prior_topic"] or state.get("last_chat_exchange"):
-                topic = "\n".join(filter(None, [state["prior_topic"], state.get("last_chat_exchange")]))
+            if state["prior_topic"]:
+                topic = state["prior_topic"]
                 for item in provided_web_candidates(topic):
                     topic = topic.replace(item["url"], "")
-                question = f"上一轮主题：{topic}\n本轮需要补充：{question}"
+                question = f"本轮主题：{topic}\n用户要求：{question}"
             file = state["file"]
             analysis = state["analysis"]
             if file and analysis and analysis.get("plan") and analysis["plan"]["execution_order"] == "file_then_web":
@@ -510,7 +540,7 @@ class ConversationWorkflow:
         """只使用指定文件或网页时，以请求提供的资料数为目标。"""
         analysis = state["analysis"] or {}
         plan = analysis.get("plan") or {}
-        if plan.get("source_mode") in {"file", "skill", "existing"}:
+        if plan.get("source_mode") in {"file", "existing"}:
             return 1
         if state["web"] and state["web"].get("provided_urls_only"):
             supplied = provided_web_candidates(state["question"])
@@ -581,8 +611,10 @@ class ConversationWorkflow:
                       "output_too_long": "输出超限"}.get(outline_error, "失败")
             return {"status": "interrupted", "message": f"模型整理{reason}，已按提炼顺序生成带来源的草稿。",
                     "report": report, "waiting_question": None}
-        message = ("已根据现有资料生成大纲，可继续补充完善。"
-                   if report["issues"] or report["source_count"] < report["target_source_count"] else "大纲已生成。")
+        # 开放搜索的读取失败与数量差额留在报告中。只有明确要求的资料缺失才提醒用户。
+        message = "大纲已生成。"
+        if any(issue["type"] == "source_requirement" for issue in report["issues"]):
+            message = "大纲已生成，部分指定资料尚未覆盖。"
         return {"status": "completed", "message": message, "report": report, "waiting_question": None}
 
     @staticmethod

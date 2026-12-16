@@ -15,13 +15,23 @@ class MaterialCollectionReport(TypedDict):
     issues: list[dict[str, Any]]  # 通用汇总模型的缺口、冲突、版本或来源问题。
 
 
+class TopicMaterials(TypedDict):
+    """会话内单个主题的资料快照，供后续按名称选回。"""
+
+    prior_inputs: list[dict[str, Any]]  # 该主题的要点与引用。
+    prior_outline: dict[str, Any] | None  # 该主题最近一轮生成的页面，无结果时为空。
+    prior_pages: list[dict[str, Any]]  # 该主题已读网页的公开来源信息。
+    file_sources: dict[str, str]  # 该主题使用过的文件编号与文件名。
+
+
 class MaterialCollectionState(TypedDict):
     """图节点通过字典读写状态，原始附件只保存在当前进程检查点。"""
 
     question: str  # 用户需求，澄清时含原问题和追问。
     user_message: str  # 本轮自由输入，用于核对用户原文，点选卡片时为空。
     last_chat_exchange: str  # 最近普通对话的用户问题与助手答复摘录，用于解释简短确认。
-    prior_topic: str  # 初始主题，仅在本轮引用已有内容时作为背景；首轮为空。
+    prior_topic: str  # 当前使用的主题名称，首轮或尚未确定时为空。
+    topic_materials: dict[str, "TopicMaterials"]  # 旧主题名到资料快照的映射，供显式点回时使用。
     prior_outline: dict[str, Any] | None  # 最近一版已有大纲；明确追加计划时复用原页。
     prior_inputs: list[dict[str, Any]]  # 跨轮累计的资料及本轮已确认的对话正文和引用；不包含文件字节或网页原文。
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
@@ -29,7 +39,6 @@ class MaterialCollectionState(TypedDict):
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。
     allow_web: bool | None  # False明确禁止联网；None由需求分析判断。
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
-    outline_mode: str  # new表示新主题应替换旧大纲，continue表示继续当前大纲。
     question_kind: str | None  # clarification为需求澄清；materials为资料不足询问。
     use_current: bool  # 用户已明确选择现有资料时为True；允许在资料不足时形成大纲。
     file_name: str | None  # 可选附件文件名；没有附件时为None。

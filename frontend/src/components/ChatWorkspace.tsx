@@ -64,15 +64,13 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     const request = new AbortController()
     // 每次预览都从同一份上轮大纲合并，避免同轮重复追加，也保留用户手工编辑。
     const previousOutline = outline
-    // 服务端在生成预览前通知新主题。普通续轮继续合并已编辑的页面。
-    let replaceOutline = false
+    const previousDraft = draft
     controller.current = request
     setBusy(true)
     setTurns((current) => [...current, { id, input, progress: [], thinking: [], result: null, error: '', running: true }])
     const update = (change: (turn: Turn) => Turn) => setTurns((current) => current.map((turn) => turn.id === id ? change(turn) : turn))
     try {
       await streamChat(input, request.signal, ({ event: kind, data }) => {
-        if (kind === 'outline_mode' && data.mode === 'new') replaceOutline = true
         if (kind === 'progress' && typeof data.message === 'string') update((turn) => ({ ...turn, progress: [...turn.progress, data.message as string] }))
         if (kind === 'thinking' && typeof data.text === 'string') update((turn) => {
           const runId = typeof data.run_id === 'string' ? data.run_id : 'legacy'
@@ -82,14 +80,22 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           else thinking[index] = { ...thinking[index], chunks: [...thinking[index].chunks, data.text as string] }
           return { ...turn, thinking }
         })
-        if (kind === 'outline_draft' && data.outline) { setOutline(replaceOutline ? data.outline as Outline : mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
+        // 预览与正式结果均从请求前的大纲追加页面，保留已编辑内容。
+        if (kind === 'outline_draft' && data.outline) {
+          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+          setDraft(true)
+          setNotice('')
+        }
         if (kind === 'outline_progress' && data.outline) {
-          setOutline(replaceOutline ? data.outline as Outline : mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
           setDraft(true)
           setView('outline')
         }
         if (kind === 'error') {
           const message = typeof data.message === 'string' ? data.message : '处理失败。'
+          // 失败时撤掉临时预览，恢复请求前的已完成大纲。
+          setOutline(previousOutline)
+          setDraft(previousDraft)
           setNotice(message)
           update((turn) => ({ ...turn, error: message, running: false }))
         }
@@ -99,16 +105,21 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           update((turn) => ({ ...turn, result, running: false }))
           setNotice(result.notice)
           if (result.outline) {
-            const nextOutline = replaceOutline ? result.outline : mergeOutline(previousOutline, result.outline, deletedPoints.current)
-            if (replaceOutline) deletedPoints.current.clear()
-            setOutline(nextOutline)
+            setOutline(mergeOutline(previousOutline, result.outline, deletedPoints.current))
             setDraft(Boolean(result.outline_error))
             if (result.status === 'completed') setView('outline')
-          } else if (result.status === 'awaiting_user') setView('chat')
+          } else {
+            // 普通答复和澄清均在对话中展示，已有大纲仍可打开。
+            setOutline(previousOutline)
+            setDraft(previousDraft)
+            setView('chat')
+          }
         }
       })
     } catch (error) {
       const message = request.signal.aborted ? '已停止本次处理。' : error instanceof Error ? error.message : '请求失败。'
+      setOutline(previousOutline)
+      setDraft(previousDraft)
       setNotice(message)
       update((turn) => ({ ...turn, running: false, error: message }))
     } finally { if (controller.current === request) { controller.current = null; setBusy(false) } }
@@ -117,7 +128,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   return <main className="chat-panel"><header className="chat-header"><div className="breadcrumb"><span>工作空间</span><span>/</span><strong>新的演示文稿</strong></div><div className="header-right"><div className="view-switch" aria-label="工作区视图"><button type="button" className={view === 'chat' ? 'active' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button><button disabled={!outline} type="button" className={view === 'outline' ? 'active' : ''} aria-pressed={view === 'outline'} onClick={() => setView('outline')}>大纲</button></div></div></header>
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
-        <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} incomplete={Boolean(turn.error) || (turn.result?.status === 'interrupted' && !turn.result.outline)} />
+        <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} awaitingUser={turn.result?.status === 'awaiting_user'} incomplete={Boolean(turn.error) || turn.result?.status === 'interrupted'} />
         {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
           disabled={busy || previousTaskId !== turn.result.task_id}
           onChoose={option => {

@@ -211,9 +211,9 @@ FileExtraction.failure_reason包含processing_failed：未知文件读取或批�
 
 MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_collection_state.py，由资料图在内存检查点创建：记录问题、可选附件、网页与文件阶段结果、汇总输入与报告、状态和待回答问题；附件字节只在内存，非HTTP契约。
 
-RequestAnalysis.user_quotes 为可选字符串列表，默认空，由需求分析摘录本轮用户正文。图内部 user_message 为当前自由输入字符串，选项回答时为空。工作流核对原文后将摘录与助手答复存入 prior_inputs，后续汇总沿用。summary_inputs 的 MaterialReference.kind 新增 user（用户原文）、assistant（助手答复）、outline（旧大纲正文），source_id 使用同名类别，block_ids 为空列表，均不表示经外部核实。
+RequestAnalysis.user_quotes 为可选字符串列表，默认空，由需求分析摘录本轮用户正文。图内部 user_message 为当前自由输入字符串，选项回答时为空。工作流核对原文后将摘录与助手答复存入 prior_inputs，后续汇总沿用。summary_inputs 的 MaterialReference.kind 新增 user（用户原文）、outline（旧大纲正文），source_id 使用同名类别，block_ids 为空列表，均不表示经外部核实。
 
-需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；需求澄清 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认 None，来源未确定时必填。内部 OutlineSkillChoice 只接收目录编号或明确的 null，由需求分析 Agent 校验编号并选择后续分支。
+需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；需求澄清 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。内部 OutlineSkillChoice 只接收目录编号或明确的 null，由需求分析 Agent 校验编号并选择后续分支。
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 
@@ -240,7 +240,7 @@ SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文�
 
 
 
-大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。
+大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。先判断资料来源，再按需匹配技能编号；同一计划可同时使用技能与网页或文件。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 
@@ -250,4 +250,8 @@ MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折�
 
 SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出。汇总 Agent 生成主题、页标题和要点，资料工作流分配引用并组装公开大纲。
 
-需求分析的 topic_relation 由模型判断 new 或 continue，由资料工作流消费并转为内部 outline_mode。outline_mode 在新主题未完成时跨轮保留，并通过 SSE 事件通知前端更新方式。技能编号可与网页或文件来源同时存在。
+需求分析的 topic_relation 由资料工作流用于选择本轮素材。前端在同一会话中按要点编号追加页面。技能编号可与网页或文件来源同时存在。
+
+RequestAnalysis.topic 是本轮主题名。TopicMaterials 由对话图创建，保存主题要点、上轮页面、网页来源和文件索引。MaterialCollectionState.topic_materials 供工作流在用户点回旧主题时读取，为内部字段。
+
+RequestAnalysis.clarification 默认空字符串表示无需追问。来源未确定时必须填写具体问题。

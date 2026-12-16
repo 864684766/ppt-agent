@@ -36,10 +36,6 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
 
     def progress(stage: str) -> None:
         # 仅由业务选择固定阶段，不向客户端泄露模型正文或内部反馈。
-        if stage == "outline_replace":
-            # 先通知前端本轮大纲的关系，后续预览才能选择替换或追加。
-            queue.put_nowait(("outline_mode", {"task_id": task_id, "mode": "new"}))
-            return
         queue.put_nowait(("progress", {"task_id": task_id, "stage": stage, "message": _MESSAGES[stage]}))
 
     def publish_preview(outline: PresentationOutline, points: list[MaterialInputPoint]) -> None:
