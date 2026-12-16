@@ -1,4 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>技术文档</title><link rel="stylesheet" href="文档样式.css"></head><body><header><p>技术设计 · 2026-11-16</p><h1>技术文档</h1>
+<p>2026-12-16：需求分析同时判断主题关系与资料来源。新主题清理旧大纲和资料，新主题未完成时继续保留替换标志；空正文允许联网时获取网页资料，禁网时询问。技能匹配后仍判断资料来源，技能可与网页或文件同时使用。SSE 的 outline_mode 事件包含 task_id 与 mode=new，在该轮首个大纲预览前发送，前端据此替换旧大纲。</p>
+
 <p>2026-12-15：existing 可直接编排本轮原文、对话正文、旧大纲和已提炼要点。仅解析异常触发一次格式恢复。聊天框与卡片恢复均将选项用于理解要求，原文核对只使用自由输入。对话内容不代表外部核验。</p>
 <p>以实际代码和明确标记的目标流程为准。</p></header><main><div class="notice"><strong>重构状态：</strong>2026-12-11：旧 PPT 制作 Agent、渲染及 /presentations 接口已移除，正在重新设计；下方历史制作说明暂不适用于当前代码。资料对话及模板列表不受本次移除影响。</div><nav><a href="文档首页.html">文档入口</a><a href="产品文档.html">产品</a><a href="开发任务列表.html">任务</a><a href="Agent工具清单.html">工具</a><a href="Store清单.html">字段</a></nav>
 <h2>技术栈与版本</h2><p>使用 <code>uv</code>，以 <code>pyproject.toml</code> 和 <code>uv.lock</code> 为版本来源；以下是项目声明版本，不表示2026-11-16再次查询过最新版本。升级时按 <a href="../AGENTS.md">开发规则</a>重新核验兼容性。</p>

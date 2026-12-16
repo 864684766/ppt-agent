@@ -15,6 +15,7 @@ class RequestAnalysis(BaseModel):
 
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
     source_mode: Literal["file", "web", "both", "existing", "skill", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、领域技能，直接对话或尚不能确定。")
+    topic_relation: Literal["new", "continue"] = Field(default="continue", description="new为创建新的大纲主题，continue为继续当前主题或普通对话。")
     user_quotes: list[str] = Field(default_factory=list, description="本轮用户提供的可展示原文片段，排除操作要求和选项，默认空列表。")
     reply: str | None = Field(default=None, min_length=1, description="chat 已能回答的正文，可同时带上后续选择问题。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(default="single", description="单一来源、两者并行、先文件后网页或尚不能确定；单一来源由程序补全。")
@@ -37,8 +38,8 @@ class RequestAnalysis(BaseModel):
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
         """拒绝前后矛盾的计划；不会因此证明模型理解正确。"""
-        if (self.source_mode == "skill") != (self.skill_id is not None):
-            raise ValueError("技能来源与技能编号不一致。")
+        if self.source_mode == "skill" and self.skill_id is None:
+            raise ValueError("技能来源必须提供技能编号。")
         if (self.source_mode == "chat") != (self.reply is not None):
             # chat 必须携带回复，其他模式由工作流继续处理。两项不一致时拒绝该计划。
             raise ValueError("直接回复与对话模式必须同时提供。")

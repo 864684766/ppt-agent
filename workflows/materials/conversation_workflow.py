@@ -137,6 +137,7 @@ class ConversationWorkflow:
             "user_message": user_message,
             "allow_web": allow_web,
             "analysis": None,
+            "outline_mode": previous_materials.get("outline_mode", "continue"),
             "question_kind": None,
             "use_current": False,
             # 续轮继承的资料与本轮文件标识。
@@ -202,7 +203,9 @@ class ConversationWorkflow:
             exchange = f"用户：{previous['question'][-600:]}\n助手：{previous['message'][-1200:]}"
         elif clarification_context:
             exchange = previous.get("last_chat_exchange", "")
-        return {**clarification_context, "last_chat_exchange": exchange, "prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
+        # 新主题尚未生成时续轮仍需要替换前端旧大纲；成功后下一轮恢复正常续编。
+        outline_mode = "new" if previous.get("outline_mode") == "new" and not previous.get("outline") else "continue"
+        return {**clarification_context, "outline_mode": outline_mode, "last_chat_exchange": exchange, "prior_topic": topic, "prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
                 "prior_outline": previous.get("outline") or previous.get("prior_outline"),
                 "prior_pages": list(pages.values()), "file_sources": previous.get("file_sources", {})}
 
@@ -243,12 +246,24 @@ class ConversationWorkflow:
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
+        # 新主题与旧大纲分开，保留本轮澄清后的完整问题供搜索和汇总使用。
+        if plan.topic_relation == "new":
+            state = {**state, "prior_topic": "", "last_chat_exchange": "", "prior_inputs": [],
+                     "prior_outline": None, "prior_pages": [], "file_sources": {
+                         state["file_source_id"]: state["file_name"]} if state["file_source_id"] else {},
+                     "outline_mode": "new"}
+        if state["outline_mode"] == "new":
+            # 在任何预览前通知前端，新主题的结果应替换旧大纲。
+            notify_progress("outline_replace")
         # 两条入口（新消息、原任务恢复）都在这里保存正文。下一轮沿用 prior_inputs，
         # 不再依赖最近一条聊天摘录，也不会把 waiting_question 当成正文。
         inputs = conversation_points(previous=state["prior_inputs"], outline=state["prior_outline"],
                                      user_message=state["user_message"], user_quotes=plan.user_quotes,
                                      reply=plan.reply)
-        update = {"analysis": data, "prior_inputs": inputs}
+        update = {"analysis": data, "prior_inputs": inputs, "prior_topic": state["prior_topic"],
+                  "last_chat_exchange": state["last_chat_exchange"], "prior_outline": state["prior_outline"],
+                  "prior_pages": state["prior_pages"], "file_sources": state["file_sources"],
+                  "outline_mode": state["outline_mode"]}
         if plan.clarification:
             question = {"question_id": uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
                         "options": plan.options, "allow_free_text": True}
@@ -256,6 +271,14 @@ class ConversationWorkflow:
                     "question_kind": "clarification", "waiting_question": question}
         if plan.source_mode == "chat":
             return {**update, "status": "completed", "message": plan.reply, "waiting_question": None}
+        if plan.source_mode == "existing" and not inputs and not plan.skill_id:
+            # 没有正文不能直接汇总。可联网时获取资料，禁止联网时请用户明确补充。
+            if state["allow_web"] is False:
+                question = {"question_id": uuid4().hex, "question": "请提供参考资料，或允许联网查找相关信息。",
+                            "reason": "目前没有可用于整理的正文。", "options": [], "allow_free_text": True}
+                return {**update, "status": "awaiting_user", "message": "需要补充资料。",
+                        "question_kind": "clarification", "waiting_question": question}
+            data["plan"]["source_mode"] = "web"
         return {**update, "status": "running", "waiting_question": None, "question_kind": None}
 
     @staticmethod
@@ -273,7 +296,7 @@ class ConversationWorkflow:
             raise ValueError("需求分析未生成可执行计划。")
         plan = analysis["plan"]
         # 目前技能是单独的来源分支，读取技能后再由技能节点决定是否需要汇总。
-        if plan["source_mode"] == "skill":
+        if plan.get("skill_id"):
             return "skill"
         # 已有资料可满足要求时，跳过新的网页和文件读取，直接整理。
         if plan["source_mode"] == "existing":
@@ -310,6 +333,14 @@ class ConversationWorkflow:
         # 技能读取或处理失败时保留中断状态，不继续生成结果。
         if state["status"] == "interrupted":
             return END
+        plan = state["analysis"]["plan"]
+        # 技能提供指导，资料需求仍按原计划执行。
+        if plan["source_mode"] == "web":
+            return "web"
+        if plan["source_mode"] == "file" or plan["execution_order"] == "file_then_web":
+            return "file"
+        if plan["source_mode"] == "both":
+            return "parallel"
         # 技能首稿可能已经生成大纲；否则技能要点还需进入汇总。
         return "finalize" if state["outline"] else "summarize"
 
@@ -345,7 +376,7 @@ class ConversationWorkflow:
                 raise ValueError("缺少技能读取工具。")
             skill = await self._read_skill.ainvoke({"skill_id": skill_id})
             first_turn = not (state["prior_inputs"] or state["prior_outline"] or state["prior_topic"])
-            if first_turn and not visual_kind(state["question"]):
+            if first_turn and plan["source_mode"] in {"existing", "skill"} and not visual_kind(state["question"]):
                 return await self._skill_first_outline(self._turn_question(state), skill["content"], skill_id)
             notes = await self._summary.prepare_skill_notes(self._turn_question(state), skill["content"])
             inputs = [{"point_id": f"skill:{skill_id}:{i}", "content": note,

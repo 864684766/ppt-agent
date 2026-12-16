@@ -4,7 +4,6 @@ import json
 import logging
 from typing import Literal
 from langchain_core.tools import BaseTool
-from domain.web.provided_web_addresses import provided_web_candidates
 from langchain_core.language_models import BaseChatModel
 from langchain_core.exceptions import OutputParserException
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
@@ -39,9 +38,6 @@ class RequestAnalysisAgent:
                    "previous_point_count": len(previous_points), "previous_point_samples": [p[:300] for p in previous_points[:8]]}
         try:
             skill_plan = await self._match_outline_skill(payload)
-            if skill_plan:
-                return RequestAnalysisResult(status="completed", plan=skill_plan, error_code=None,
-                                             message="已匹配大纲技能。")
             request = ("human", json.dumps(payload, ensure_ascii=False))
             try:
                 result = await self._model.ainvoke([("system", self._prompt), request])
@@ -57,11 +53,17 @@ class RequestAnalysisAgent:
             if not isinstance(result, RequestAnalysis) or result.source_mode == "skill":
                 raise ValueError("计划无效或技能未经目录确认。")
             if not has_file and result.source_mode in {"file", "both"}:
-                result = RequestAnalysis(source_mode="undetermined", clarification="请上传本轮需要使用的文件。")
+                result = RequestAnalysis(source_mode="undetermined", topic_relation=result.topic_relation,
+                                         clarification="请上传本轮需要使用的文件。")
             elif allow_web is False and result.source_mode in {"web", "both"}:
-                result = RequestAnalysis(source_mode="undetermined", clarification="当前禁止联网，请提供需要补充的资料。")
+                result = RequestAnalysis(source_mode="undetermined", topic_relation=result.topic_relation,
+                                         clarification="当前禁止联网，请提供需要补充的资料。")
             elif has_file and result.source_mode == "existing":
-                result = RequestAnalysis(source_mode="undetermined", clarification="需要使用本轮上传的文件吗？")
+                result = RequestAnalysis(source_mode="undetermined", topic_relation=result.topic_relation,
+                                         clarification="需要使用本轮上传的文件吗？")
+            # 技能指导与资料来源是两个判断，用户要求网页或文件时仍要执行对应来源。
+            if skill_plan and result.source_mode in {"existing", "web", "file", "both"}:
+                result.skill_id = skill_plan.skill_id
         except Exception as error:
             # 安全日志只包含类型和位置；不输出消息、提示词或模型原文。
             logger.error("event=request_analysis_failed error_location=%s", safe_error_location(error))
@@ -84,7 +86,7 @@ class RequestAnalysisAgent:
             return None
         listing = await self._list_skills.ainvoke({})
         candidates = {item["skill_id"]: item["description"] for item in listing["items"]}
-        if not candidates or payload["has_file"] or provided_web_candidates(payload["message"]):
+        if not candidates:
             return None
         # 提示词只展示期望的答案。完整 Schema 容易被模型照抄，返回值仍由 LangChain 校验。
         selector = self._chat_model.with_structured_output(OutlineSkillChoice, method="json_mode")

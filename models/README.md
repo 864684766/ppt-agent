@@ -249,3 +249,5 @@ OutlineBullet.point_ids 在手动新增时用 manual: 加 UUID 标记用户撰�
 MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折线类型。rows 为按序展示的数据行。
 
 SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出。汇总 Agent 生成主题、页标题和要点，资料工作流分配引用并组装公开大纲。
+
+需求分析的 topic_relation 由模型判断 new 或 continue，由资料工作流消费并转为内部 outline_mode。outline_mode 在新主题未完成时跨轮保留，并通过 SSE 事件通知前端更新方式。技能编号可与网页或文件来源同时存在。

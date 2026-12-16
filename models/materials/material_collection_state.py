@@ -29,6 +29,7 @@ class MaterialCollectionState(TypedDict):
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。
     allow_web: bool | None  # False明确禁止联网；None由需求分析判断。
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
+    outline_mode: str  # new表示新主题应替换旧大纲，continue表示继续当前大纲。
     question_kind: str | None  # clarification为需求澄清；materials为资料不足询问。
     use_current: bool  # 用户已明确选择现有资料时为True；允许在资料不足时形成大纲。
     file_name: str | None  # 可选附件文件名；没有附件时为None。

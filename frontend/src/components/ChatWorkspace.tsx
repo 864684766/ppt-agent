@@ -64,12 +64,15 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     const request = new AbortController()
     // 每次预览都从同一份上轮大纲合并，避免同轮重复追加，也保留用户手工编辑。
     const previousOutline = outline
+    // 服务端在生成预览前通知新主题。普通续轮继续合并已编辑的页面。
+    let replaceOutline = false
     controller.current = request
     setBusy(true)
     setTurns((current) => [...current, { id, input, progress: [], thinking: [], result: null, error: '', running: true }])
     const update = (change: (turn: Turn) => Turn) => setTurns((current) => current.map((turn) => turn.id === id ? change(turn) : turn))
     try {
       await streamChat(input, request.signal, ({ event: kind, data }) => {
+        if (kind === 'outline_mode' && data.mode === 'new') replaceOutline = true
         if (kind === 'progress' && typeof data.message === 'string') update((turn) => ({ ...turn, progress: [...turn.progress, data.message as string] }))
         if (kind === 'thinking' && typeof data.text === 'string') update((turn) => {
           const runId = typeof data.run_id === 'string' ? data.run_id : 'legacy'
@@ -79,9 +82,9 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           else thinking[index] = { ...thinking[index], chunks: [...thinking[index].chunks, data.text as string] }
           return { ...turn, thinking }
         })
-        if (kind === 'outline_draft' && data.outline) { setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
+        if (kind === 'outline_draft' && data.outline) { setOutline(replaceOutline ? data.outline as Outline : mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current)); setDraft(true); setNotice('') }
         if (kind === 'outline_progress' && data.outline) {
-          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+          setOutline(replaceOutline ? data.outline as Outline : mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
           setDraft(true)
           setView('outline')
         }
@@ -96,7 +99,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           update((turn) => ({ ...turn, result, running: false }))
           setNotice(result.notice)
           if (result.outline) {
-            const nextOutline = mergeOutline(previousOutline, result.outline, deletedPoints.current)
+            const nextOutline = replaceOutline ? result.outline : mergeOutline(previousOutline, result.outline, deletedPoints.current)
+            if (replaceOutline) deletedPoints.current.clear()
             setOutline(nextOutline)
             setDraft(Boolean(result.outline_error))
             if (result.status === 'completed') setView('outline')
