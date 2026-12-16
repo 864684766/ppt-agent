@@ -612,10 +612,7 @@ class ConversationWorkflow:
             return {"status": "interrupted", "message": f"模型整理{reason}，已按提炼顺序生成带来源的草稿。",
                     "report": report, "waiting_question": None}
         # 开放搜索的读取失败与数量差额留在报告中。只有明确要求的资料缺失才提醒用户。
-        message = "大纲已生成。"
-        if any(issue["type"] == "source_requirement" for issue in report["issues"]):
-            message = "大纲已生成，部分指定资料尚未覆盖。"
-        return {"status": "completed", "message": message, "report": report, "waiting_question": None}
+        return {"status": "completed", "message": "大纲已生成。", "report": report, "waiting_question": None}
 
     @staticmethod
     def _question_for_missing_outline(state: MaterialCollectionState, report: dict) -> dict:
