@@ -1,4 +1,4 @@
-"""使用本机Edge加载动态网页；每次读取使用独立浏览器上下文。"""
+"""使用本机Edge读取静态网页；每次读取使用独立浏览器上下文。"""
 
 import asyncio
 import logging
@@ -32,9 +32,15 @@ class BrowserWebpageReader:
             # 单次总时限包括启动和关闭，避免页面持续加载导致任务无限等待。
             async with asyncio.timeout(self._timeout_seconds):
                 async with async_playwright() as playwright:
+                    # launch 启动 Edge 进程，headless=True 表示隐藏窗口。await 等待启动完成后取得 browser 对象。
                     browser = await playwright.chromium.launch(channel="msedge", headless=True)
                     try:
-                        context = await browser.new_context(accept_downloads=False)
+                        # new_context 在 browser 中创建独立会话。会话内的每个标签页都禁用网页 JavaScript，
+                        # 并阻止注册 Service Worker（网站用于缓存、拦截请求等任务的后台脚本）。
+                        context = await browser.new_context(
+                            accept_downloads=False, java_script_enabled=False, service_workers="block",
+                        )
+                        # new_page 创建继承上述设置的空白标签页，到 goto(url) 这一步才开始访问目标网址。
                         page = await context.new_page()
                         response = await page.goto(url, wait_until="domcontentloaded", timeout=self._timeout_seconds * 1000)
                         if response is None or response.status >= 400:

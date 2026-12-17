@@ -40,6 +40,25 @@ class HttpWebpageReader:
     @log_operation("web.fetch")
     async def read(self, *, url: str) -> WebpageContent:
         """读取一个HTML页面，失败抛安全错误；不捕获取消异常。"""
+        html, final_url = await self.read_html(url=url)
+        parser = HtmlTextExtractor()
+        parser.feed(html)
+        parser.close()
+        title, text = parser.result()
+        link_parser = HtmlLinkExtractor(final_url)
+        link_parser.feed(html)
+        link_parser.close()
+        if not text:
+            raise BrowserFallbackError("网页没有可提取文本，可能需要JavaScript、登录或其他读取方式。")
+        logger.info("event=webpage_result downloaded_bytes=%s text_chars=%s", len(body), len(text))
+        return WebpageContent(
+            final_url=final_url, title=title, text=text,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            links=tuple(link_parser.links),
+        )
+
+    async def read_html(self, *, url: str) -> tuple[str, str]:
+        """下载 url，返回解码后的 HTML 和重定向后的地址；访问失败时沿用网页读取异常。"""
         try:
             body, final_url, header_encoding = await self._download(url)
         except httpx.TimeoutException:
@@ -62,22 +81,7 @@ class HttpWebpageReader:
         except httpx.RequestError:
             raise WebpageReadError("无法连接网页，请检查网络或选择其他来源。") from None
 
-        html = decode_html(body, header_encoding=header_encoding)
-        parser = HtmlTextExtractor()
-        parser.feed(html)
-        parser.close()
-        title, text = parser.result()
-        link_parser = HtmlLinkExtractor(final_url)
-        link_parser.feed(html)
-        link_parser.close()
-        if not text:
-            raise BrowserFallbackError("网页没有可提取文本，可能需要JavaScript、登录或其他读取方式。")
-        logger.info("event=webpage_result downloaded_bytes=%s text_chars=%s", len(body), len(text))
-        return WebpageContent(
-            final_url=final_url, title=title, text=text,
-            fetched_at=datetime.now(timezone.utc).isoformat(),
-            links=tuple(link_parser.links),
-        )
+        return decode_html(body, header_encoding=header_encoding), final_url
 
     async def _download(self, url: str) -> tuple[bytes, str, str | None]:
         """流式下载受限HTML；HTTP响应在返回前关闭，异常由read统一转换。"""
