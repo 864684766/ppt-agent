@@ -30,6 +30,7 @@ dependencies = [
     "onnxruntime==1.31.1",
     "playwright==1.65.2",
     "boto3-stubs~=1.43.125",
+    "langchain-text-splitters==1.2.0",
 ]
 
 [dependency-groups]

@@ -6,6 +6,7 @@ from hashlib import sha256
 from typing import Any, Literal, cast
 from uuid import uuid4
 
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.exceptions import OutputParserException
 from langchain_core.runnables import RunnableConfig
@@ -263,22 +264,28 @@ class WebResearchWorkflow:
                     "points": [point.model_dump() for point in extraction.points]}]}
 
     async def _extract_page_chunks(self, *, question: str, candidate_id: str, page: dict) -> WebPageExtraction:
-        """每3000字符提炼一段，限制并发并按原顺序收集，只有首段选择链接。"""
+        """优先按段落和句子切分，限制并发并按原顺序收集，只有首段选择链接。"""
         points: list[WebSummaryPoint] = []
         links: list[WebFollowLink] = []
         text = page["text"]
-        # 按字符数向上取整得到段数；这里不是按模型token精确分割。
-        total_chunks = (len(text) + 2999) // 3000
+        # 按段落、换行、句末标点逐级切分；仍按字符计数，每段最多 3000 字符。
+        # 保留分隔符及边界空白，拼接所有分段可还原原文，不产生重叠或遗漏。
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=3000, chunk_overlap=0, keep_separator="end", strip_whitespace=False,
+            separators=["\n\n", "\n", "。", "！", "？", ". ", " ", ""],
+        )
+        segments = splitter.split_text(text)
+        total_chunks = len(segments)
         preview_sent = False
 
-        async def extract(offset: int) -> WebPageExtraction:
+        async def extract(segment_index: int) -> WebPageExtraction:
             # 内层异步函数共享外层标记，用于控制当前网页只发一次预览。
             nonlocal preview_sent
-            part_text = text[offset:offset + 3000]
+            part_text = segments[segment_index]
             # 每段沿用页面元数据和来源编号；仅首段携带链接，避免重复选择同一批链接。
             chunk = {**page, "candidate_id": candidate_id, "text": part_text, "returned_chars": len(part_text),
-                     "segment_index": offset // 3000 + 1, "segment_count": total_chunks,
-                     "links": page["links"] if offset == 0 else []}
+                     "segment_index": segment_index + 1, "segment_count": total_chunks,
+                     "links": page["links"] if segment_index == 0 else []}
             part = await self._web_agent.extract_page(question=question, page=chunk)
             # 分段返回即可发送，后续 gather 仍按原文顺序收集最终要点。
             # 从检查到发布之间没有 await，同页并发分段只会发出一次预览。
@@ -297,7 +304,7 @@ class WebResearchWorkflow:
         for start in range(0, total_chunks, self._extraction_concurrency):
             stop = min(start + self._extraction_concurrency, total_chunks)
             # 分组启动请求。当前组失败后保留已完成分段，后续组不再启动。
-            results = await asyncio.gather(*(extract(index * 3000) for index in range(start, stop)),
+            results = await asyncio.gather(*(extract(index) for index in range(start, stop)),
                                            return_exceptions=True)
             # gather按传入顺序返回结果；同组某段失败时仍保留其他已经成功的分段。
             failure: tuple[int, Exception] | None = None
