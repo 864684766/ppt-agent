@@ -3,7 +3,8 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -122,13 +123,19 @@ class Settings(BaseSettings):
     )
 
     # 由宿主选择一个搜索供应商；不由模型选择，也不自动回退。
-    web_search_provider: Literal["tavily", "searxng"] = Field(default="tavily", description="网页搜索供应商，默认tavily；可选tavily或searxng。")
-    tavily_api_key: SecretStr = Field(default=SecretStr(""), description="Tavily密钥；仅在选择tavily时需要。")
-    # SearXNG根地址，空值表示未配置；仅在外层创建搜索适配器时使用。
-    searxng_base_url: str = Field(default="", description="SearXNG服务根地址，留空不启用。")
-    # 普通网页默认引擎name，英文逗号分隔；空值使用服务器默认引擎。
-    searxng_default_engines: str = Field(default="", description="普通网页引擎名称；默认空，由服务器选择general分类引擎。")
-    # HTTP各阶段等待超时秒数，默认30、范围(0,120]；不是整个任务时限。
+    tavily_api_key: SecretStr = Field(default=SecretStr(""), description="Tavily密钥；搜索时需要。")
+    # Tavily 搜索接口完整地址，由宿主注入搜索适配器。
+    tavily_search_url: str = Field(default="https://api.tavily.com/search", min_length=1, description="Tavily 搜索接口完整地址。")
+    # 搜索服务的各阶段等待时间，单位秒。
+    @field_validator("tavily_search_url")
+    @classmethod
+    def validate_tavily_search_url(cls, value: str) -> str:
+        """验证搜索接口是完整 HTTP(S) 地址；非法地址使配置加载失败。"""
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+            raise ValueError("Tavily 搜索地址必须是无内嵌凭据的 HTTP(S) 地址。")
+        return value
+
     web_search_timeout_seconds: float = Field(default=30, gt=0, le=120)
 
     # 网页资料收集默认值；由宿主传入工作流，单次调用可覆盖。
@@ -136,14 +143,13 @@ class Settings(BaseSettings):
     research_max_search_rounds: int = Field(default=6, ge=1, le=20, description="最多搜索轮数，默认6，范围1至20。")
     research_max_web_pages: int = Field(default=15, ge=1, le=50, description="最多网页读取次数，包含失败，默认15，范围1至50。")
 
-    # 读取网页的HTTP各阶段超时秒数，与SearXNG搜索超时分别配置。
+    # 读取网页的HTTP各阶段超时秒数，与搜索超时分别配置。
     webpage_timeout_seconds: float = Field(default=20, gt=0, le=120)
     # 解压后HTML下载字节上限，默认200万，范围1024至1000万；不是max_chars。
     webpage_max_download_bytes: int = Field(default=2_000_000, ge=1024, le=10_000_000)
     # 网页HTTPS证书校验开关：默认True；False跳过全部目标的证书身份校验。
     # 只控制外层连接策略，模型不能通过工具参数修改，不保证所有网站均可读。
     webpage_tls_verify: bool = Field(default=True, description="是否校验网页HTTPS证书，默认开启。")
-    webpage_browser_fallback: bool = Field(default=True, description="HTTP被拒绝或无正文时是否使用本机Edge作为备用读取，默认开启。")
 
     def get_model(self, task: ModelTask) -> str:
         """返回任务专用模型，未配置时退回默认模型。

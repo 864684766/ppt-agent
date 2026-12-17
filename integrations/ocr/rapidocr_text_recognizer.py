@@ -52,7 +52,7 @@ class RapidOcrTextRecognizer:
         self._engine: RapidOCR | None = None
         self._lock = Lock()
 
-    @log_operation("ocr.recognize_image")
+    @log_operation("ocr.RapidOcrTextRecognizer.recognize")
     def recognize(self, *, image_bytes: bytes) -> OcrResult:
         """识别一张图片；无文字正常返回空regions，失败记录安全位置并抛OcrError。"""
         with decode_ocr_image(
@@ -81,7 +81,7 @@ class RapidOcrTextRecognizer:
             except Exception:
                 raise OcrError("本地OCR识别失败，请检查模型文件和运行环境。") from None
 
-    @log_operation("ocr.load_engine")
+    @log_operation("ocr.RapidOcrTextRecognizer._create_engine")
     def _create_engine(self) -> RapidOCR:
         """显式使用本地模型，缺失即失败；不在用户识别请求中偷偷联网下载。"""
         model_paths = {task: self._model_directory / name for task, name in MODEL_FILES.items()}

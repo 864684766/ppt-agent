@@ -25,7 +25,7 @@ class RequestAnalysisAgent:
         self._prompt, _, self._recovery_prompt = prompt.partition("## 结构化输出重试")
         self._skill_prompt = skill_prompt
 
-    @log_operation("agent.request_analysis")
+    @log_operation("agent.RequestAnalysisAgent.analyze")
     async def analyze(self, *, message: str, has_file: bool, allow_web: bool | None = None,
                       previous_points: tuple[str, ...] = ()) -> RequestAnalysisResult:
         """分析用户消息和附件事实；allow_web=False是调用方明确禁止联网的约束。
@@ -82,7 +82,7 @@ class RequestAnalysisAgent:
             return RequestAnalysisResult(status="failed", plan=None, error_code=code, message=message)
         return RequestAnalysisResult(status="completed", plan=result, error_code=None, message="需求分析完成。")
 
-    @log_operation("agent.match_outline_skill")
+    @log_operation("agent.RequestAnalysisAgent._match_outline_skill")
     async def _match_outline_skill(self, payload: dict) -> str | None:
         """根据 payload 中的本轮需求和资料匹配技能，返回目录编号或 None。目录外编号会报错。"""
         if self._list_skills is None:

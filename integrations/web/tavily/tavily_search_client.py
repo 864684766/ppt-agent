@@ -17,15 +17,16 @@ logger = logging.getLogger(__name__)
 class TavilySearchClient:
     """借用调用方的HTTP连接；每次调用执行一次basic搜索，不自动重试。"""
 
-    def __init__(self, *, client: httpx.AsyncClient, api_key: SecretStr, timeout_seconds: float = 30) -> None:
-        """密钥只用于请求头；连接由调用方关闭，超时为HTTP各阶段秒数。"""
+    def __init__(self, *, client: httpx.AsyncClient, api_key: SecretStr, endpoint_url: str, timeout_seconds: float = 30) -> None:
+        """endpoint_url 是 Tavily 搜索接口地址，密钥只用于请求头；连接由调用方关闭，超时为 HTTP 各阶段秒数。"""
         if not 0 < timeout_seconds <= 120:
             raise ValueError("搜索超时秒数必须大于0且不超过120。")
+        self._endpoint_url = endpoint_url
         self._client = client
         self._api_key = api_key
         self._timeout_seconds = timeout_seconds
 
-    @log_operation("web.search")
+    @log_operation("web.TavilySearchClient.search")
     async def search(self, *, query: str, max_results: int) -> tuple[WebSearchCandidate, ...]:
         """返回转换后的网页候选；响应摘要不是已读取的正文。"""
         if not self._api_key.get_secret_value().strip():
@@ -33,7 +34,7 @@ class TavilySearchClient:
         logger.info("event=search_input provider=tavily query_chars=%s max_results=%s", len(query), max_results)
         try:
             response = await self._client.post(
-                "https://api.tavily.com/search",
+                self._endpoint_url,
                 headers={"Authorization": "Bearer " + self._api_key.get_secret_value()},
                 json={"query": query, "max_results": max_results, "search_depth": "basic",
                       "include_answer": False, "include_raw_content": False, "auto_parameters": False},
@@ -76,7 +77,7 @@ def parse_tavily_results(payload: object, *, max_results: int) -> tuple[WebSearc
         seen.add(url)
         items.append(WebSearchCandidate(candidate_id="web_" + sha256(url.encode("utf-8")).hexdigest(), url=url,
             title=item["title"].strip() if isinstance(item.get("title"), str) else "",
-            snippet=item["content"].strip() if isinstance(item.get("content"), str) else "", engines=()))
+            snippet=item["content"].strip() if isinstance(item.get("content"), str) else ""))
         if len(items) >= max_results:
             break
     return tuple(items)

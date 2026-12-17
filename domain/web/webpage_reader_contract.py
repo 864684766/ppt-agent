@@ -9,8 +9,12 @@ class WebpageReadError(RuntimeError):
     """无法取得可用网页文本；不得携带响应原文、凭据或请求头。"""
 
 
-class BrowserFallbackError(WebpageReadError):
-    """HTTP访问被拒绝或未提取到正文，可尝试浏览器读取。"""
+class HtmlDownloader(Protocol):
+    """HTTP 和 Edge 共用下载约定，调用方随后统一提取正文。"""
+
+    async def read_html(self, *, url: str) -> tuple[str, str]:
+        """按 url 获取 HTML，返回已解码原文和最终地址；失败抛 WebpageReadError。"""
+        ...
 
 
 class WebpageReader(Protocol):

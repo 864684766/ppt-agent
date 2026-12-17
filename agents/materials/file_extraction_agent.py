@@ -73,7 +73,7 @@ class FileExtractionAgent:
         # 恢复数据仅保存在当前实例中；不能跨实例或进程恢复。
         self._checkpoints: dict[str, tuple] = {}
 
-    @log_operation("agent.file_extraction_file")
+    @log_operation("agent.FileExtractionAgent.extract_file")
     async def extract_file(self, *, question: str, file_name: str, content: bytes) -> FileExtraction:
         """读取并提炼文件字节；解析在线程中运行，失败不会调用模型。"""
         if not question.strip():
@@ -96,7 +96,7 @@ class FileExtractionAgent:
                 report=FileProcessingReport(stage="reading", code="processing_failed", message="文件读取发生错误，请检查服务日志。", has_usable_content=False))
         return await self.extract(question=question, file_name=name, content=document)
 
-    @log_operation("agent.file_extraction")
+    @log_operation("agent.FileExtractionAgent.extract")
     async def extract(self, *, question: str, file_name: str, content: DocumentContent) -> FileExtraction:
         """逐批提炼并验证块编号；已识别的模型故障返回中断和已处理结果。"""
         if not question.strip() or not file_name.strip():
@@ -107,7 +107,7 @@ class FileExtractionAgent:
         return await self._process(question=question, file_name=file_name, content=content, pending=pending,
                                    points=[], processed_chars=0)
 
-    @log_operation("agent.file_extraction_resume")
+    @log_operation("agent.FileExtractionAgent.resume")
     async def resume(self, *, resume_id: str) -> FileExtraction:
         """从本实例保留的失败批次继续；编号一次性消费，重启后不可用。"""
         checkpoint = self._checkpoints.pop(resume_id, None)

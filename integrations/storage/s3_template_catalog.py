@@ -18,7 +18,7 @@ class S3TemplateCatalog:
         self._client = client  # SDK客户端由外层创建并关闭；Any是第三方动态SDK边界。
         self._bucket = bucket  # 服务端配置固定桶，不允许HTTP调用方切换任意桶。
 
-    @log_operation("storage.list_templates")
+    @log_operation("storage.S3TemplateCatalog.list_resources")
     def list_resources(self, *, prefix: str, max_keys: int, continuation_token: str | None) -> TemplateResourceListResponse:
         """调用ListObjectsV2一页；S3先分页，本地再过滤后缀，不自动遍历全桶。"""
         parameters = {"Bucket": self._bucket, "Prefix": prefix, "MaxKeys": max_keys}

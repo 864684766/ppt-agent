@@ -19,7 +19,7 @@ from models.chat.chat_request import ChatAttachmentInput, ChatRequest, ChatSubmi
 logger = logging.getLogger(__name__)
 
 
-@log_operation("chat.parse_request")
+@log_operation("chat.get_chat_submission")
 async def get_chat_submission(request: Request) -> ChatSubmission:
     """将两种HTTP请求转换成内部输入，上传句柄在退出表单时关闭。
 

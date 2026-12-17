@@ -61,7 +61,7 @@ class MaterialSummaryAgent:
         self._batch_char_budget = min(12_000, output_tokens)
         self._batch_concurrency = batch_concurrency
 
-    @log_operation("agent.skill_outline")
+    @log_operation("agent.MaterialSummaryAgent.prepare_skill_outline")
     async def prepare_skill_outline(self, question: str, instructions: str) -> SkillOutlineCopy:
         """一次生成技能首稿，由调用方为正文要点分配引用编号。
 
@@ -82,7 +82,7 @@ class MaterialSummaryAgent:
             {"本轮要求": question, "技能说明": instructions}, ensure_ascii=False))])
         return SkillOutlineCopy.model_validate(response)
 
-    @log_operation("agent.skill_outline_notes")
+    @log_operation("agent.MaterialSummaryAgent.prepare_skill_notes")
     async def prepare_skill_notes(self, question: str, instructions: str) -> list[str]:
         """根据技能准备内容要点，供后续汇总或分页使用。
 
@@ -107,7 +107,7 @@ class MaterialSummaryAgent:
             raise MaterialSummaryOutputError("技能返回了空要点。")
         return notes
 
-    @log_operation("agent.material_summary")
+    @log_operation("agent.MaterialSummaryAgent.summarize")
     async def summarize(self, *, question: str, points: list[MaterialInputPoint],
                         final: bool = False, target_count: int = 5,
                         use_current: bool = False, include_outline: bool = True) -> MaterialSummary:

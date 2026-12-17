@@ -1,18 +1,13 @@
 """使用本机Edge读取静态网页；每次读取使用独立浏览器上下文。"""
 
 import asyncio
-import logging
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from diagnostics.operation_logging import log_operation
 from domain.web.webpage_reader_contract import WebpageReadError
-from integrations.web.html_text_extractor import HtmlLinkExtractor, HtmlTextExtractor
-from models.web.webpage_content import WebpageContent
 
-logger = logging.getLogger(__name__)
 
 
 class BrowserWebpageReader:
@@ -22,12 +17,12 @@ class BrowserWebpageReader:
         self._timeout_seconds = timeout_seconds
         self._max_download_bytes = max_download_bytes
 
-    @log_operation("web.browser_fetch")
-    async def read(self, *, url: str) -> WebpageContent:
+    @log_operation("web.BrowserWebpageReader.read_html")
+    async def read_html(self, *, url: str) -> tuple[str, str]:
         """在线程内运行独立事件循环，兼容Windows服务中无法启动子进程的事件循环。"""
         return await asyncio.to_thread(lambda: asyncio.run(self._read_in_browser(url)))
 
-    async def _read_in_browser(self, url: str) -> WebpageContent:
+    async def _read_in_browser(self, url: str) -> tuple[str, str]:
         try:
             # 单次总时限包括启动和关闭，避免页面持续加载导致任务无限等待。
             async with asyncio.timeout(self._timeout_seconds):
@@ -51,18 +46,8 @@ class BrowserWebpageReader:
                         html = await page.content()
                         if len(html.encode("utf-8")) > self._max_download_bytes:
                             raise WebpageReadError("浏览器页面超过读取字节上限。")
-                        parser = HtmlTextExtractor()
-                        parser.feed(html)
-                        parser.close()
-                        title, text = parser.result()
-                        links = HtmlLinkExtractor(page.url)
-                        links.feed(html)
-                        links.close()
-                        if not text:
-                            raise WebpageReadError("浏览器未提取到网页正文，可能需要登录或人工操作。")
-                        logger.info("event=browser_webpage_result text_chars=%s link_count=%s", len(text), len(links.links))
-                        return WebpageContent(final_url=page.url, title=title, text=text,
-                                              fetched_at=datetime.now(timezone.utc).isoformat(), links=tuple(links.links))
+                        # 将 HTML 和重定向后的地址交回统一提取入口，随后关闭 Edge。
+                        return html, page.url
                     finally:
                         await browser.close()
         except (TimeoutError, PlaywrightTimeoutError):

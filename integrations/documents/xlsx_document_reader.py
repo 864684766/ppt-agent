@@ -15,7 +15,7 @@ from models.documents.document_content import DocumentContent, DocumentReadLimit
 class XlsxDocumentReader:
     """按工作簿顺序读取所有工作表（含隐藏表），明确提示而不丢弃隐藏数据。"""
 
-    @log_operation("document.read_xlsx")
+    @log_operation("document.XlsxDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """返回带表名和行号的行块；空行仍计入遍历规模，不无限扫描空区域。"""
         builder = DocumentContentBuilder(limits)

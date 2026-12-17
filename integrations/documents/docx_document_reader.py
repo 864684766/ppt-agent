@@ -14,7 +14,7 @@ from models.documents.document_content import DocumentContent, DocumentReadLimit
 class DocxDocumentReader:
     """不需要本机安装Word；传入内存字节，返回正文段落与顶层表格行。"""
 
-    @log_operation("document.read_docx")
+    @log_operation("document.DocxDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """保留段落/表格位置；页眉页脚、图片OCR、批注及嵌套表格暂不展开。"""
         builder = DocumentContentBuilder(limits)

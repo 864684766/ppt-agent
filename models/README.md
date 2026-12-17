@@ -101,9 +101,9 @@ MaterialReadResult由读取业务创建、工具适配使用，包含内部fragm
 
 ## 联网候选与资料来源的边界（2026-11-02）
 
-SearXNG适配器将供应商结果创建为WebSearchCandidate → WebSearchClient协议交付业务 → search_web工具选择公开字段返回SearchWebOutput。SearchWebInput由运行时校验模型参数。实体为标准库dataclass，输入为Pydantic，公开输出为TypedDict；模型目录不导入执行层。已接入真实SearXNG适配器。
+Tavily适配器将供应商结果创建为WebSearchCandidate → WebSearchClient协议交付业务 → search_web工具选择公开字段返回SearchWebOutput。SearchWebInput由运行时校验模型参数。实体为标准库dataclass，输入为Pydantic，公开输出为TypedDict；模型目录不导入执行层。已接入真实Tavily适配器。
 
-candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录source_id，不承诺创建可恢复的Store。engines记录SearXNG实际报告的来源列表，未知为空；研究流程的search_strategies另记请求策略。title/url/snippet不代表已抓取正文。fetch_webpage已能抓取静态网页；资料登记尚未接线，不能把工具结果当作可供共用资料工具使用的来源。当前不登记、不落盘、不保存查询历史。
+candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录source_id，不承诺创建可恢复的Store。研究流程的search_strategies另记请求策略。title/url/snippet不代表已抓取正文。fetch_webpage已能抓取静态网页；资料登记尚未接线，不能把工具结果当作可供共用资料工具使用的来源。当前不登记、不落盘、不保存查询历史。
 
 ## 字段说明约定（2026-11-03）
 
@@ -231,7 +231,7 @@ ResearchState.summary_deferred 表示网页要点统一汇总留给上层；状�
 
 网页流程发生workflow_error且尚无汇总时，ResearchReport.source_count为已有非空单页提炼的网页数，has_usable_content仅表示已有要点；上层中断结果的summary_inputs保留成功提炼的要点。HTTP重试及使用部分资料继续尚未接线。
 
-搜索候选WebSearchCandidate与WebSearchItem的engines仅表示供应商提供的来源引擎；Tavily不提供时为空。WEB_SEARCH_PROVIDER和TAVILY_API_KEY由Settings读取，密钥不进入数据模型或工具输出。
+搜索候选TAVILY_SEARCH_URL 和 TAVILY_API_KEY由Settings读取，密钥不进入数据模型或工具输出。
 
 ChatRequest.previous_task_id 接受上一轮任务编号，ChatReadResponse 回显父轮并返回新的 task_id。ChatReadResponse.file_sources 将累计文件来源编号关联到文件名。MaterialCollectionState 通过 prior_topic、prior_inputs、prior_pages、file_sources 和 file_source_id 保留编排所需的上下文及来源。
 SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号及明确缺口继续独立校验。
@@ -255,3 +255,7 @@ SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出�
 RequestAnalysis.topic 是本轮主题名。TopicMaterials 由对话图创建，保存主题要点、上轮页面、网页来源和文件索引。MaterialCollectionState.topic_materials 供工作流在用户点回旧主题时读取，为内部字段。
 
 RequestAnalysis.clarification 默认空字符串表示无需追问。来源未确定时必须填写具体问题。
+
+fetch_webpage 的 text 为 Trafilatura 提取的正文，空正文页仍可返回 links 供指定栏目选择后续文章。
+
+Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，默认 https://api.tavily.com/search）及 TAVILY_API_KEY；候选仅含编号、标题、网址、摘要。

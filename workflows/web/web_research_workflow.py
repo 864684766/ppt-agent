@@ -211,6 +211,16 @@ class WebResearchWorkflow:
             failure = {"candidate_id": candidate["candidate_id"], "url": candidate["url"], "reason": str(error)}
             return {"read_index": state["read_index"] + 1, "read_failures": [*state["read_failures"], failure], "needs_summary": False}
         if not page["text"].strip():
+            # 用户给的栏目入口可能只有文章链接。让同一 Agent 按问题挑选链接，
+            # 此分支仅接收跟进地址，链接标题不能计作已读正文或有效来源。
+            if "user_provided" in candidate["search_strategies"] and page["links"]:
+                selection = await self._web_agent.extract_page(
+                    question=state["question"], page={**page, "candidate_id": candidate["candidate_id"]})
+                extra = select_followup_candidates(page=page, follow_links=selection.follow_links,
+                                                   accepted=state["accepted"])
+                if extra:
+                    return {"read_index": state["read_index"] + 1, "accepted": [*state["accepted"], *extra],
+                            "needs_summary": False}
             # 请求成功不代表提取到了正文：空正文按读取失败记录，不调用提炼模型。
             failure = {"candidate_id": candidate["candidate_id"], "url": candidate["url"], "reason": "网页未提取到正文。"}
             return {"read_index": state["read_index"] + 1, "read_failures": [*state["read_failures"], failure], "needs_summary": False}
@@ -395,7 +405,7 @@ class WebResearchWorkflow:
         # 没有待读候选：搜索轮数未用完就回query，否则进入finalize。
         return "query" if not state["provided_urls_only"] and state["attempt"] < state["max_attempts"] else "finalize"
 
-    @log_operation("workflow.web_research")
+    @log_operation("workflow.WebResearchWorkflow.run")
     async def run(self, *, thread_id: str, question: str, target_count: int | None = None, max_attempts: int | None = None,
                   max_pages: int | None = None,
                   callbacks: list[BaseCallbackHandler] | None = None, defer_user_question: bool = False) -> ResearchState:
@@ -490,7 +500,7 @@ class WebResearchWorkflow:
         result.pop("__interrupt__", None)  # type: ignore[typeddict-item]
         return result
 
-    @log_operation("workflow.web_research_resume")
+    @log_operation("workflow.WebResearchWorkflow.resume")
     async def resume(self, *, thread_id: str) -> ResearchState:
         """恢复同一实例中未完成的任务；失败的节点会从头执行。
 
@@ -551,7 +561,7 @@ class WebResearchWorkflow:
         result["waiting_question"] = None
         return result
 
-    @log_operation("workflow.web_research_answer")
+    @log_operation("workflow.WebResearchWorkflow.answer")
     async def answer(self, *, thread_id: str, question_id: str, answer: str) -> ResearchState:
         """在同一实例中恢复待回答任务；此方法不接收文件，也不是HTTP接口。"""
         if not thread_id.strip() or not question_id.strip():

@@ -21,7 +21,7 @@ class LocalSkillCatalog:
         """仅保存根目录，不在创建工具或模块导入时扫描。"""
         self._directory = directory.resolve()
 
-    @log_operation("skills.scan")
+    @log_operation("skills.LocalSkillCatalog.load")
     def load(self) -> tuple[SkillSummary, ...]:
         """返回可读取介绍的技能；格式不合要求时记录日志并跳过。
 

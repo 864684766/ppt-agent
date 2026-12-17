@@ -41,7 +41,7 @@ class PdfiumPageRenderer:
             raise ValueError("单页像素上限必须为正整数。")
         self._max_page_pixels = max_page_pixels
 
-    @log_operation("pdf.render")
+    @log_operation("pdf.PdfiumPageRenderer.render")
     def render(
         self, *, pdf_bytes: bytes, pages: Sequence[int] | None = None, dpi: int = 144,
     ) -> PdfRenderResult:

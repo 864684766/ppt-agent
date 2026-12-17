@@ -18,7 +18,7 @@ class S3TemplateFileReader:
         self._client = client
         self._bucket = bucket  # 固定由配置注入，不接受前端指定其他桶或服务器。
 
-    @log_operation("storage.read_template")
+    @log_operation("storage.S3TemplateFileReader.read_file")
     def read_file(self, *, object_key: str, max_bytes: int) -> bytes:
         """按原样Key读取；不是URL，不unquote、不拼接本地路径。
 

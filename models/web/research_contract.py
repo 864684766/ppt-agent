@@ -47,7 +47,6 @@ class ResearchCandidate(TypedDict):
     title: str  # 搜索引擎给出的网页标题。
     url: str  # 原始网页地址；按完整URL去重，不移除查询参数。
     snippet: str  # 搜索摘要，不是正文。
-    engines: list[str]  # 搜索服务报告的实际来源引擎；未知时为空。
     search_strategies: list[str]  # 查询时使用的策略，server_default不是实际引擎名称。
 
 

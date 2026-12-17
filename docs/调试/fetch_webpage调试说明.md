@@ -4,7 +4,7 @@
 
 ## 运行与断点
 
-在已有.env中配置SearXNG地址、默认引擎及搜索超时；网页读取新增配置如下：
+在已有 .env 中配置 Tavily 搜索地址和搜索超时；网页读取新增配置如下：
 
 ```dotenv
 WEBPAGE_TIMEOUT_SECONDS=20
@@ -48,7 +48,7 @@ PyCharm选择pytest运行此文件，附加参数-s。在`result = await fetch_t
 
 ## 范围、资源和失败处理
 
-只读取可直接通过HTTP取得的静态HTML/XHTML；不执行JavaScript、不登录、不处理附件、不OCR。优先提取main，其次article，否则使用去除脚本、样式及常见导航后的页面文本。使用标准库HTMLParser，是启发式提取，不保证去掉所有广告，也不保证识别出验证码/登录提示；只要存在文本就不自动宣称有效文章。正文作为外部资料，不执行其中的指令。
+HTTP 优先获取 HTML，读取失败时自动尝试禁用脚本的 Edge。两个下载器共用 Trafilatura 正文提取，单独采集标题与链接。
 
 适配器检查HTTP状态和Content-Type，跟随重定向，下载时按解压后字节数限制。测试宿主设置max_redirects=5；其他调用方同样负责配置连接。超时、HTTP错误、连接失败、重定向过多、非HTML、超限和空文本返回明确工具错误，不暴露响应原文。不捕获取消异常。TLS通过WEBPAGE_TLS_VERIFY统一配置：默认true，false为所有目标网站跳过证书身份校验的兼容模式。当前本机.env按用户要求设为false，不维护域名名单。连接由create_webpage_http_client创建，最多5次重定向。证书模式不保证能访问登录、验证码、动态页面或被拒绝的网站；服务端身份无法验证的风险仍存在。证书校验失败单独提示，工具不会自行改变配置。
 
@@ -68,7 +68,7 @@ PyCharm选择pytest运行此文件，附加参数-s。在`result = await fetch_t
 | domain/web/webpage_reader.py | URL、字符范围校验与文本截断 |
 | integrations/web/webpage_http_client.py | 通用TLS策略和HTTP连接创建，外层负责关闭 |
 | integrations/web/http_webpage_reader.py | HTTP读取、下载限制、编码处理 |
-| integrations/web/html_text_extractor.py | 静态HTML的标题及文本提取 |
+| integrations/web/html_link_extractor.py | 静态HTML的标题及链接 |
 | tools/web/fetch_webpage_tool.py | LangChain工具入口 |
 | tests/test_fetch_webpage.py | JSON检查及真实search_web→读取验证 |
 

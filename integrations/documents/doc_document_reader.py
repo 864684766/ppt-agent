@@ -15,7 +15,7 @@ class DocDocumentReader:
         self._timeout_seconds = timeout_seconds
         self._pdf_reader = pdf_reader
 
-    @log_operation("document.read_doc")
+    @log_operation("document.DocDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """转换结果限制为50 MiB；转换或解析失败抛出明确的读取错误。"""
         if not self._base_url:

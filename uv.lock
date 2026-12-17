@@ -1727,6 +1727,7 @@ dependencies = [
     { name = "python-pptx" },
     { name = "pyyaml" },
     { name = "rapidocr" },
+    { name = "trafilatura" },
     { name = "uvicorn" },
 ]
 
@@ -1734,7 +1735,6 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
-    { name = "trafilatura" },
 ]
 
 [package.metadata]
@@ -1764,6 +1764,7 @@ requires-dist = [
     { name = "python-pptx", specifier = "==1.0.2" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rapidocr", specifier = "==3.10.0" },
+    { name = "trafilatura", specifier = "==2.4.0" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
@@ -1771,7 +1772,6 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-asyncio", specifier = "==1.4.1" },
-    { name = "trafilatura", specifier = "==2.4.0" },
 ]
 
 [[package]]

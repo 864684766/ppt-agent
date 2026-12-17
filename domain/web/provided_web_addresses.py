@@ -21,6 +21,6 @@ def provided_web_candidates(question: str) -> list[ResearchCandidate]:
             continue
         seen.add(url)
         candidates.append({"candidate_id": "web_" + sha256(url.encode()).hexdigest(), "url": url,
-                           "title": "用户提供的网页", "snippet": "", "engines": [],
+                           "title": "用户提供的网页", "snippet": "",
                            "search_strategies": ["user_provided"]})
     return candidates

@@ -32,7 +32,7 @@ class PdfDocumentReader:
         self._recognizer = recognizer
         self._renderer = renderer
 
-    @log_operation("document.read_pdf")
+    @log_operation("document.PdfDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """先提取文字层，关闭PDF原生句柄后，对无文字页逐页渲染并OCR。
 

@@ -1,17 +1,14 @@
-"""静态网页HTTP适配器：有限下载、编码处理和HTML文本提取。"""
+"""静态网页HTTP适配器：有限下载和 HTML 解码。"""
 
 import logging
 
-from datetime import datetime, timezone
 import re
 import ssl
 
 import httpx
 
 from diagnostics.operation_logging import log_operation
-from domain.web.webpage_reader_contract import BrowserFallbackError, WebpageReadError
-from integrations.web.html_text_extractor import HtmlTextExtractor, HtmlLinkExtractor
-from models.web.webpage_content import WebpageContent
+from domain.web.webpage_reader_contract import WebpageReadError
 
 
 logger = logging.getLogger(__name__)
@@ -37,26 +34,9 @@ class HttpWebpageReader:
         self._timeout_seconds = timeout_seconds
         self._max_download_bytes = max_download_bytes
 
-    @log_operation("web.fetch")
-    async def read(self, *, url: str) -> WebpageContent:
-        """读取一个HTML页面，失败抛安全错误；不捕获取消异常。"""
-        html, final_url = await self.read_html(url=url)
-        parser = HtmlTextExtractor()
-        parser.feed(html)
-        parser.close()
-        title, text = parser.result()
-        link_parser = HtmlLinkExtractor(final_url)
-        link_parser.feed(html)
-        link_parser.close()
-        if not text:
-            raise BrowserFallbackError("网页没有可提取文本，可能需要JavaScript、登录或其他读取方式。")
-        logger.info("event=webpage_result downloaded_bytes=%s text_chars=%s", len(body), len(text))
-        return WebpageContent(
-            final_url=final_url, title=title, text=text,
-            fetched_at=datetime.now(timezone.utc).isoformat(),
-            links=tuple(link_parser.links),
-        )
-
+    # 装饰器为本次外部访问记录开始、结束、耗时和失败位置；不改变返回的 HTML。
+    # 括号中的名称是日志里的操作名，改为与 read_html 职责对应，便于按日志找到方法。
+    @log_operation("web.HttpWebpageReader.read_html")
     async def read_html(self, *, url: str) -> tuple[str, str]:
         """下载 url，返回解码后的 HTML 和重定向后的地址；访问失败时沿用网页读取异常。"""
         try:
@@ -65,8 +45,6 @@ class HttpWebpageReader:
             raise WebpageReadError("网页读取超时，请稍后重试或选择其他来源。") from None
         except httpx.HTTPStatusError as error:
             logger.warning("event=upstream_status service=webpage http_status=%s", error.response.status_code)
-            if error.response.status_code in {401, 403}:
-                raise BrowserFallbackError(f"网页返回HTTP {error.response.status_code}，无法读取。") from None
             raise WebpageReadError(f"网页返回HTTP {error.response.status_code}，无法读取。") from None
         except httpx.TooManyRedirects:
             raise WebpageReadError("网页重定向次数过多，无法读取。") from None
@@ -84,7 +62,7 @@ class HttpWebpageReader:
         return decode_html(body, header_encoding=header_encoding), final_url
 
     async def _download(self, url: str) -> tuple[bytes, str, str | None]:
-        """流式下载受限HTML；HTTP响应在返回前关闭，异常由read统一转换。"""
+        """流式下载受限HTML；HTTP响应在返回前关闭，异常由 read_html 统一转换。"""
         async with self._client.stream(
             "GET", url, timeout=self._timeout_seconds, follow_redirects=True,
             headers={"Accept": "text/html,application/xhtml+xml", "User-Agent": "PptAgent/0.1"},

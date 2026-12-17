@@ -26,7 +26,7 @@ class LangChainChatClient:
     def __init__(self, model: ChatOpenAI) -> None:
         self._model = model
 
-    @log_operation("model.chat_stream")
+    @log_operation("model.LangChainChatClient.stream_reply")
     async def stream_reply(self, message: str) -> AsyncGenerator[str, None]:
         """逐段交付正文，不在服务端拼接完整回答。
 

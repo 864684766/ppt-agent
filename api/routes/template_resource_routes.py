@@ -15,7 +15,7 @@ router = APIRouter(tags=["模板资源"])
 @router.get("/templates", response_model=TemplateResourceListResponse,
             responses={code: {"model": TemplateResourceErrorResponse} for code in (400, 502, 503)},
             summary="读取对象存储中的PPTX模板候选列表")
-@log_operation("templates.list_resources")
+@log_operation("templates.list_template_resources")
 async def list_template_resources(
     prefix: Annotated[str, Query(max_length=1024, description="桶内对象名称前缀，默认空表示整个桶；如business/。不是文件名关键词或本机路径。")] = "",
     max_keys: Annotated[int, Query(ge=1, le=1000, description="一页最多扫描的S3对象数，默认100，范围1–1000；过滤PPTX后返回数量可能更少。")] = 100,

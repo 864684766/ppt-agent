@@ -50,7 +50,7 @@ class WebResearchAgent:
         self._page_prompt = page_prompt
         self._retry_prompt, _, self._quote_prompt = page_retry_prompt.partition("## 原文摘录恢复")
 
-    @log_operation("agent.research_query")
+    @log_operation("agent.WebResearchAgent.search")
     async def search(self, *, question: str, feedback: str) -> tuple[str, list[WebSearchItem]]:
         """执行一轮查询，返回搜索词和本轮候选网页。
 
@@ -97,7 +97,7 @@ class WebResearchAgent:
             raise ValueError("查询模型未返回有效的搜索词。")
         return plan.query
 
-    @log_operation("agent.research_review")
+    @log_operation("agent.WebResearchAgent.review")
     async def review(self, *, question: str, candidates: list[WebSearchItem]) -> SearchReview:
         """筛选本轮候选并返回SearchReview。
 
@@ -173,7 +173,7 @@ class WebResearchAgent:
                 await asyncio.sleep(retry + 1)
         raise RuntimeError("模型重试流程异常结束。")
 
-    @log_operation("agent.web_research_extract_page")
+    @log_operation("agent.WebResearchAgent.extract_page")
     async def extract_page(self, *, question: str, page: dict) -> WebPageExtraction:
         """提炼一篇网页；校验来源和后续链接确实来自本页。"""
         # 来源编号留在程序内，模型只需要阅读本段内容和候选链接。

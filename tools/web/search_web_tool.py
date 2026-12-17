@@ -25,7 +25,7 @@ def create_search_web_tool(*, client: WebSearchClient) -> BaseTool:
 
     @tool("search_web", args_schema=SearchWebInput, description=(
         "联网搜索主题资料，返回query（搜索词）、items（网页候选）和returned_count（返回条数）。"
-        "每项包含candidate_id（候选编号）、title（标题）、url（地址）、snippet（搜索摘要）和engines（来源引擎列表）。"
+        "每项包含candidate_id（候选编号）、title（标题）、url（地址）和snippet（搜索摘要）。"
         "摘要不是正文或事实核验结果；读取网页请将url传给fetch_webpage。"
         "candidate_id不是已登记资料的source_id，不能用于read_material；本地资料检索使用search_materials。"
         "每次调用搜索一次，空items表示没有候选。"
@@ -47,7 +47,6 @@ def create_search_web_tool(*, client: WebSearchClient) -> BaseTool:
             items.append({
                 "candidate_id": item.candidate_id, "title": item.title,
                 "url": item.url, "snippet": item.snippet,
-                "engines": list(item.engines),
             })
         return {"query": query.strip(), "items": items, "returned_count": len(items)}
 

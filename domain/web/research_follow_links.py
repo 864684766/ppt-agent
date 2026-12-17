@@ -20,7 +20,7 @@ def select_followup_candidates(*, page: FetchWebpageOutput, follow_links: list[W
         if url in existing or urlsplit(url).hostname != origin_host:
             continue
         result.append({"candidate_id": "web_" + sha256(url.encode()).hexdigest(), "url": url,
-                       "title": link["text"], "snippet": "", "engines": [],
+                       "title": link["text"], "snippet": "",
                        "search_strategies": ["site_link"]})
         existing.add(url)
     return result

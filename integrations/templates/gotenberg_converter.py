@@ -44,7 +44,7 @@ class GotenbergPdfConverter:
         self._convert_url = str(address).rstrip("/") + "/forms/libreoffice/convert"
         self._timeout_seconds = timeout_seconds
 
-    @log_operation("template.convert_pdf")
+    @log_operation("template.GotenbergPdfConverter.convert")
     async def convert(self, *, pptx_bytes: bytes, file_name: str) -> bytes:
         """发送一次转换请求，返回初步检查通过的PDF，不自动重试。
 

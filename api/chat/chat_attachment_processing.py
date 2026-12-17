@@ -22,7 +22,7 @@ from models.documents.document_content import DocumentContent, DocumentReadLimit
 logger = logging.getLogger(__name__)
 
 
-@log_operation("chat.read_attachment")
+@log_operation("chat.read_chat_attachment")
 async def read_chat_attachment(attachment: ChatAttachmentInput, *, max_file_bytes: int | None = None) -> ChatAttachmentResponse:
     """不读取用户问题、不调用大语言模型；PDF无文字页可使用本地OCR。读取结果未来由外层交给内容智能体。
 

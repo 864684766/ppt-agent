@@ -60,9 +60,9 @@ class MaterialAgentRuntime:
         """创建模型、搜索和网页客户端；由传入的资源栈在失败或退出时关闭。"""
         model_http_client = await resources.enter_async_context(httpx.AsyncClient(
             event_hooks={"request": [log_model_request], "response": [log_model_headers]}))
-        # Tavily使用系统代理，SearXNG直连；两者不改变网页读取的TLS策略。
+        # Tavily 使用系统代理；网页读取的 TLS 策略单独配置。
         search_http_client = await resources.enter_async_context(httpx.AsyncClient(
-            trust_env=self._settings.web_search_provider == "tavily"))
+            trust_env=True))
         webpage_http_client = await resources.enter_async_context(
             create_webpage_http_client(verify_tls=self._settings.webpage_tls_verify))
         return model_http_client, search_http_client, webpage_http_client

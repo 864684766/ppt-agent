@@ -77,7 +77,7 @@ class ConversationWorkflow:
         graph.add_conditional_edges("ask", self._route_answer)
         self._graph = graph.compile(checkpointer=InMemorySaver())
 
-    @log_operation("workflow.material_collection")
+    @log_operation("workflow.ConversationWorkflow.run")
     async def run(self, *, thread_id: str, question: str, file_name: str | None = None,
                   file_content: bytes | None = None, allow_web: bool | None = None,
                   callbacks: list[BaseCallbackHandler] | None = None,
@@ -670,7 +670,7 @@ class ConversationWorkflow:
         # 其余有效选项表示结束本次任务。
         return {"status": "cancelled", "message": "资料不足，任务已结束。", "waiting_question": None}
 
-    @log_operation("workflow.material_collection_answer")
+    @log_operation("workflow.ConversationWorkflow.answer")
     async def answer(self, *, thread_id: str, question_id: str, answer: str) -> MaterialCollectionState:
         """恢复等待中的问题；补充资料后的实际处理尚未接入。"""
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}

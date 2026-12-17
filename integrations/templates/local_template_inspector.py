@@ -30,7 +30,7 @@ class LocalTemplateInspector:
         """复制宿主登记结果，不扫描硬盘；目前不承担上传目录或持久化管理。"""
         self._templates = {key: path.resolve() for key, path in templates.items()}
 
-    @log_operation("template.inspect")
+    @log_operation("template.LocalTemplateInspector.inspect")
     def inspect(self, *, template_id: str) -> TemplateStructure:
         """一次读取同一份字节计算hash与解析，不保存或覆盖原文件。
 

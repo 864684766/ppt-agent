@@ -10,7 +10,7 @@ from models.documents.document_content import DocumentContent, DocumentReadLimit
 class TextDocumentReader:
     """无文件句柄，只读取调用方提供的字节；TXT和MD共用此实现。"""
 
-    @log_operation("document.read_text")
+    @log_operation("document.TextDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """返回一个完整正文块，不把空白或二进制替换成猜测文字。"""
         try:

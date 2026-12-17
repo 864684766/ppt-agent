@@ -20,7 +20,7 @@ class LocalSkillReader:
         """保存根目录，不在构造或导入时读取文件。"""
         self._directory = directory.resolve()
 
-    @log_operation("skills.read")
+    @log_operation("skills.LocalSkillReader.read")
     def read(self, *, skill_id: str) -> str:
         """校验定位与介绍格式，返回完整UTF-8正文；失败记录安全日志。
 

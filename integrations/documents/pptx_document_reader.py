@@ -14,7 +14,7 @@ from models.documents.document_content import DocumentContent, DocumentReadLimit
 class PptxDocumentReader:
     """PPTX内容读取与模板结构检查是不同能力；不渲染、不识别图片或修改模板。"""
 
-    @log_operation("document.read_pptx")
+    @log_operation("document.PptxDocumentReader.read")
     def read(self, *, content: bytes, limits: DocumentReadLimits) -> DocumentContent:
         """递归读取组合内文字；按形状存储顺序返回，不宣称等于视觉阅读顺序。"""
         builder = DocumentContentBuilder(limits)

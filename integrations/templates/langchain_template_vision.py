@@ -38,7 +38,7 @@ class LangChainTemplateVisionAnalyzer:
         self._model = model
         self._prompt = prompt
 
-    @log_operation("template.vision")
+    @log_operation("template.LangChainTemplateVisionAnalyzer.analyze")
     async def analyze(
         self, *, image_bytes: bytes, mime_type: Literal["image/png", "image/jpeg"],
     ) -> TemplateVisualAnalysis:

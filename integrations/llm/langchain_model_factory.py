@@ -21,7 +21,7 @@ class ModelConfigurationError(ValueError):
     """连接参数缺失或无效；由入口转换为HTTP错误或测试失败。"""
 
 
-@log_operation("model.create")
+@log_operation("model.create_langchain_model")
 def create_langchain_model(
     *, base_url: str, api_key: SecretStr, model_name: str,
     timeout_seconds: float, max_tokens: int, http_client: httpx.AsyncClient,
