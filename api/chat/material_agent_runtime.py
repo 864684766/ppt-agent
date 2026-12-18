@@ -18,7 +18,7 @@ from integrations.ocr.rapidocr_text_recognizer import RapidOcrTextRecognizer
 from integrations.templates.pdfium_page_renderer import PdfiumPageRenderer
 from models.documents.document_content import DocumentReadLimits
 from workflows.materials.material_collection_workflow import MaterialCollectionWorkflow
-from workflows.materials.conversation_workflow import ConversationWorkflow
+from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
 from integrations.llm.langchain_model_factory import create_langchain_model
 from integrations.llm.model_http_logging import log_model_headers, log_model_request
 from integrations.web.webpage_http_client import create_webpage_http_client
@@ -26,7 +26,7 @@ from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
 from tools.skills.read_skill_tool import create_read_skill_tool
-from workflows.web.web_research_workflow import WebResearchWorkflow
+from workflows.web.web_research_workflow.web_research_workflow import WebResearchWorkflow
 
 
 class MaterialAgentRuntime:

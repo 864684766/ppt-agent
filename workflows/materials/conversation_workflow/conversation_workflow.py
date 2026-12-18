@@ -1,10 +1,11 @@
 """按意图编排网页、文件、汇总及人工决定；不负责HTTP或资源创建。"""
 
+from workflows.materials.conversation_workflow.conversation_routes import _route_analysis, _route_after_file, _route_after_skill, _route_finalized, _route_answer
+
 from uuid import uuid4
 import asyncio
 import logging
 import re
-from collections.abc import Set
 from typing import cast
 
 from langchain_core.tools import BaseTool
@@ -14,6 +15,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
+from workflows.materials.conversation_workflow.conversation_report import (
+    _source_target, _finalize,
+)
 from workflows.materials.material_collection_workflow import MaterialCollectionWorkflow
 from agents.materials.material_summary_agent import MaterialSummaryAgent, MaterialSummaryOutputError
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
@@ -33,7 +37,7 @@ from models.materials.material_collection_state import MaterialCollectionState, 
 from models.materials.material_summary import MaterialInputPoint
 from workflows.materials.outline_preview import publish_outline_preview
 from workflows.interaction.ask_user import ask_user
-from workflows.web.web_research_workflow import WebResearchWorkflow
+from workflows.web.web_research_workflow.web_research_workflow import WebResearchWorkflow
 from workflows.web.research_progress import notify_progress
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,7 @@ class ConversationWorkflow:
 
     def __init__(self, *, request_agent: RequestAnalysisAgent, web_workflow: WebResearchWorkflow, file_workflow: MaterialCollectionWorkflow,
                  summary_agent: MaterialSummaryAgent, target_count: int = 5, read_skill: BaseTool | None = None) -> None:
+        """参数：request_agent：负责分析本轮意图和资料来源的 Agent；web_workflow：负责搜索、读取网页并提炼要点的工作流；file_workflow：负责读取并提炼上传文件的工作流；summary_agent：负责资料汇总与大纲编排的 Agent；target_count：期望的有效资料来源数；read_skill：读取选中技能说明的工具。"""
         if not 1 <= target_count <= 20:
             raise ValueError("目标来源数须为1至20。")
         self._read_skill = read_skill
@@ -60,21 +65,21 @@ class ConversationWorkflow:
         graph = StateGraph(MaterialCollectionState)
         graph.add_node("analyze", self._analyze)
         graph.add_node("skill", self._collect_skill)
-        graph.add_conditional_edges("skill", self._route_after_skill)
+        graph.add_conditional_edges("skill", _route_after_skill)
         graph.add_node("parallel", self._collect_parallel)
         graph.add_node("web", self._collect_web)
         graph.add_node("file", self._file.collect)
         graph.add_node("summarize", self._summarize)
-        graph.add_node("finalize", self._finalize)
+        graph.add_node("finalize", _finalize)
         graph.add_node("ask", self._ask)
         graph.add_edge(START, "analyze")
-        graph.add_conditional_edges("analyze", self._route_analysis)
+        graph.add_conditional_edges("analyze", _route_analysis)
         graph.add_edge("web", "summarize")
         graph.add_edge("parallel", "summarize")
-        graph.add_conditional_edges("file", self._route_after_file)
+        graph.add_conditional_edges("file", _route_after_file)
         graph.add_edge("summarize", "finalize")
-        graph.add_conditional_edges("finalize", self._route_finalized)
-        graph.add_conditional_edges("ask", self._route_answer)
+        graph.add_conditional_edges("finalize", _route_finalized)
+        graph.add_conditional_edges("ask", _route_answer)
         self._graph = graph.compile(checkpointer=InMemorySaver())
 
     @log_operation("workflow.ConversationWorkflow.run")
@@ -82,7 +87,10 @@ class ConversationWorkflow:
                   file_content: bytes | None = None, allow_web: bool | None = None,
                   callbacks: list[BaseCallbackHandler] | None = None,
                   previous_task_id: str | None = None) -> MaterialCollectionState:
-        """收集一轮资料。指定上一轮时，沿用提炼要点和来源并创建新检查点。"""
+        """收集一轮资料。指定上一轮时，沿用提炼要点和来源并创建新检查点。
+
+        参数：thread_id：本次任务的检查点编号，用于定位同一工作流实例中的状态；question：用户本轮的需求文字；file_name：本轮上传的文件名，无附件时为 None；file_content：本轮上传的文件字节，无附件时为 None；allow_web：是否允许联网，False 表示明确禁止；callbacks：本次调用的 LangChain 回调列表；previous_task_id：需要续接的上一轮任务编号，为 None 时开始新任务。
+        """
         if not thread_id.strip() or not question.strip():
             raise ValueError("任务编号和用户问题不能为空。")
         if (file_name is None) != (file_content is None) or (file_name is not None and not file_name.strip()):
@@ -127,7 +135,10 @@ class ConversationWorkflow:
     def _initialize_state(self, *, thread_id: str, question: str, user_message: str, file_name: str | None,
                           file_content: bytes | None, allow_web: bool | None,
                           previous_materials: dict) -> MaterialCollectionState:
-        """构造本轮初始状态；复制来源映射，避免修改上一轮检查点。"""
+        """构造本轮初始状态；复制来源映射，避免修改上一轮检查点。
+
+        参数：thread_id：本次任务的检查点编号，用于定位同一工作流实例中的状态；question：用户本轮的需求文字；user_message：本轮用户实际输入，用于核对可引用原文；file_name：本轮上传的文件名，无附件时为 None；file_content：本轮上传的文件字节，无附件时为 None；allow_web：是否允许联网，False 表示明确禁止；previous_materials：上一轮恢复出的主题、要点和来源快照。
+        """
         file_sources = dict(previous_materials.get("file_sources", {}))
         source_id = None
         if file_name is not None:
@@ -208,7 +219,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _snapshot_materials(previous: dict) -> TopicMaterials:
-        """从上一轮状态提取主题资料与来源定位，供续轮复用。"""
+        """从上一轮状态提取主题资料与来源定位，供续轮复用。
+
+        参数：previous：上一轮已保存的工作流状态。
+        """
         pages = {page["candidate_id"]: page for page in previous.get("prior_pages", [])}
         # 重新读取同一页时保留最新来源信息。
         pages.update({page["candidate_id"]: page for page in (previous.get("web") or {}).get("pages", [])})
@@ -228,7 +242,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _turn_question(state: MaterialCollectionState, *, for_analysis: bool = False) -> str:
-        """根据 state 组装意图分析输入。首轮直接返回用户请求，续轮将旧主题标为参考背景。"""
+        """根据 state 组装意图分析输入。首轮直接返回用户请求，续轮将旧主题标为参考背景。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；for_analysis：是否在需求分析输入中附加历史主题列表。
+        """
         previous = state["prior_topic"]
         parts = []
         if previous:
@@ -246,7 +263,10 @@ class ConversationWorkflow:
         return "\n".join(parts)
 
     async def _analyze(self, state: MaterialCollectionState) -> dict:
-        """先判断需求；分析失败直接中断，不进入资料收集。"""
+        """先判断需求；分析失败直接中断，不进入资料收集。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。
+        """
         notify_progress("analyze")
         outcome = await self._analyze_request(state)
         data = outcome.model_dump()
@@ -278,7 +298,10 @@ class ConversationWorkflow:
         return {**update, "status": "running", "waiting_question": None, "question_kind": None}
 
     async def _analyze_request(self, state: MaterialCollectionState) -> RequestAnalysisResult:
-        """检查明确缺少对象的整理指令，其余语义判断交给意图分析 Agent。"""
+        """检查明确缺少对象的整理指令，其余语义判断交给意图分析 Agent。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。
+        """
         # 只匹配本轮用户原话。提供了明确对象、点选选项或上传资料时照常分析。
         if not state["file_name"] and re.fullmatch(
             r"(?:请)?(?:帮我|给我)?(?:整理|做|生成|列)(?:一下|成|出)?(?:一份|一个|个)?\s*(?:PPT\s*)?大纲(?:吧|一下)?[。？?！!]*",
@@ -292,7 +315,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _select_topic_materials(state: MaterialCollectionState, plan: RequestAnalysis) -> dict:
-        """按计划选择本轮资料。点回历史主题时使用该主题的来源定位。"""
+        """按计划选择本轮资料。点回历史主题时使用该主题的来源定位。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；plan：需求分析生成的来源与主题计划。
+        """
         topic = plan.topic.strip()
         if plan.topic_relation == "new":
             # 新主题只接收本轮正文和附件，其他主题的快照留待明确点回。
@@ -309,71 +335,14 @@ class ConversationWorkflow:
         active_topic = topic or (state["prior_topic"] if plan.topic_relation == "continue" else "")
         return {**materials, "prior_topic": active_topic, "file_sources": file_sources, "last_chat_exchange": ""}
 
-    @staticmethod
-    def _route_analysis(state: MaterialCollectionState) -> str:
-        """先处理失败和澄清，再根据本轮资料计划选择下一节点。"""
-        # 直接答复已经完成，分析失败也在此结束。
-        if state["status"] in {"interrupted", "completed"}:
-            return END
-        # 缺少必需信息时先暂停询问，不能执行资料分支。
-        if state["waiting_question"]:
-            return "ask"
-        analysis = state["analysis"]
-        # 没有计划属于内部状态错误，不把它当作任何一种资料来源。
-        if not analysis or not analysis.get("plan"):
-            raise ValueError("需求分析未生成可执行计划。")
-        plan = analysis["plan"]
-        # 技能编号独立于资料来源：先读技能，再按来源计划读取网页、文件或汇总。
-        if plan.get("skill_id"):
-            return "skill"
-        # 已有资料可满足要求时，跳过新的网页和文件读取，直接整理。
-        if plan["source_mode"] == "existing":
-            return "summarize"
-        # 仅使用网页时进入网页子图，由它搜索和读取正文。
-        if plan["source_mode"] == "web":
-            return "web"
-        # 仅文件和“先文件后网页”都先进入文件分支；文件完成后再判断下一步。
-        if plan["source_mode"] == "file" or plan["execution_order"] == "file_then_web":
-            return "file"
-        # 其余有效计划为文件与网页相互独立，可并发处理后合并。
-        return "parallel"
 
-    @staticmethod
-    def _route_after_file(state: MaterialCollectionState) -> str:
-        """仅文件直接汇总；先文件后网页必须在文件成功后才搜索。"""
-        file = state["file"]
-        # 文件失败或中断时不以不完整内容驱动搜索；交给汇总节点保留结果及失败状态。
-        if state["status"] == "interrupted" or not file or file["status"] != "completed":
-            return "summarize"
-        analysis = state["analysis"]
-        # 文件已完成但缺少计划是内部状态错误，不能猜测是否应该联网。
-        if not analysis or not analysis.get("plan"):
-            raise ValueError("需求分析未生成可执行计划。")
-        # 搜索依赖文件内容时，在文件成功后继续网页分支。
-        if analysis["plan"]["execution_order"] == "file_then_web":
-            return "web"
-        # 仅文件计划已取得文件结果，可以进入汇总。
-        return "summarize"
 
-    @staticmethod
-    def _route_after_skill(state: MaterialCollectionState) -> str:
-        """技能处理失败则停止；成功后按是否已有大纲决定是否汇总。"""
-        # 技能读取或处理失败时保留中断状态，不继续生成结果。
-        if state["status"] == "interrupted":
-            return END
-        plan = state["analysis"]["plan"]
-        # 技能提供指导，资料需求仍按原计划执行。
-        if plan["source_mode"] == "web":
-            return "web"
-        if plan["source_mode"] == "file" or plan["execution_order"] == "file_then_web":
-            return "file"
-        if plan["source_mode"] == "both":
-            return "parallel"
-        # 技能首稿可能已经生成大纲；否则技能要点还需进入汇总。
-        return "finalize" if state["outline"] else "summarize"
 
     async def _skill_first_outline(self, question: str, instructions: str, skill_id: str) -> dict:
-        """将同一份分页文案映射到前端大纲、汇总和可续接的来源编号。"""
+        """将同一份分页文案映射到前端大纲、汇总和可续接的来源编号。
+
+        参数：question：用户本轮的需求文字；instructions：读取出的技能说明正文；skill_id：选中技能在目录中的编号。
+        """
         copy = await self._summary.prepare_skill_outline(question, instructions)
         slides = []
         inputs = []
@@ -396,7 +365,10 @@ class ConversationWorkflow:
                 "summary": MaterialSummary(points=merged, issues=[]).model_dump(exclude={"outline"})}
 
     async def _collect_skill(self, state: MaterialCollectionState) -> dict:
-        """按已校验的目录编号读取技能，生成带来源的本轮要点。读取或模型失败时保留上轮资料。"""
+        """按已校验的目录编号读取技能，生成带来源的本轮要点。读取或模型失败时保留上轮资料。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。
+        """
         notify_progress("skill")
         plan = (state["analysis"] or {})["plan"]
         skill_id = plan["skill_id"]
@@ -419,7 +391,10 @@ class ConversationWorkflow:
                     "outline": state["prior_outline"], "summary_inputs": state["prior_inputs"]}
 
     async def _collect_parallel(self, state: MaterialCollectionState, config: RunnableConfig) -> dict:
-        """并发收集两个独立来源，等待两者结束后汇总。"""
+        """并发收集两个独立来源，等待两者结束后汇总。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；config：本次 LangGraph 运行配置，包含检查点编号和回调。
+        """
         web, file = await asyncio.gather(self._collect_web(state, config), self._file.collect(state))
         result = {**web, **file}
         if web.get("status") == "interrupted" or file.get("status") == "interrupted":
@@ -427,7 +402,10 @@ class ConversationWorkflow:
         return result
 
     async def _collect_web(self, state: MaterialCollectionState, config: RunnableConfig) -> dict:
-        """先收集网页，不让网页子图提前询问；子图编号独立于上层编号。"""
+        """先收集网页，不让网页子图提前询问；子图编号独立于上层编号。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；config：本次 LangGraph 运行配置，包含检查点编号和回调。
+        """
         task_id = config["configurable"]["thread_id"]
         try:
             # 只有本轮提供的地址能触发直接读取，主题名称只用于帮助生成搜索词。
@@ -453,7 +431,10 @@ class ConversationWorkflow:
             return {"status": "interrupted", "message": "网页资料处理失败，请检查日志。"}
 
     async def _summarize(self, state: MaterialCollectionState) -> dict:
-        """合并跨轮要点并生成当轮大纲，来源目标与获取故障记入报告。"""
+        """合并跨轮要点并生成当轮大纲，来源目标与获取故障记入报告。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。
+        """
         web = state["web"]
         file = FileExtraction.model_validate(state["file"]) if state["file"] else None
         points = self._collected_points(state, file)
@@ -464,7 +445,7 @@ class ConversationWorkflow:
         publish_outline_preview(points)
         try:
             summary = await self._summary.summarize(question=self._turn_question(state), points=points,
-                final=True, target_count=self._source_target(state), use_current=state["use_current"])
+                final=True, target_count=_source_target(state), use_current=state["use_current"])
         except Exception as error:
             logger.error("event=material_summary_failed error_location=%s", safe_error_location(error))
             return self._summary_failure_result(error, points, partial_inputs)
@@ -479,7 +460,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _empty_points_result(state: MaterialCollectionState, file: FileExtraction | None) -> dict:
-        """没有可用要点时保留原中断原因，区分网页和文件失败。"""
+        """没有可用要点时保留原中断原因，区分网页和文件失败。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；file：本轮文件提炼结果，未处理文件时为 None。
+        """
         if state["status"] == "interrupted":
             return {"summary_inputs": []}
         web = state["web"]
@@ -491,7 +475,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _summary_failure_result(error: Exception, points: list[MaterialInputPoint], inputs: list[dict]) -> dict:
-        """已知模型失败可回退草稿；未知异常只保留原始要点。"""
+        """已知模型失败可回退草稿；未知异常只保留原始要点。
+
+        参数：error：待分类的异常，不作为原文写入公开结果；points：已提炼的资料要点列表；inputs：与本轮资料要点对应的引用输入。
+        """
         if isinstance(error, (OpenAITimeoutError, TimeoutError)):
             code = "model_timeout"
         elif isinstance(error, OpenAIConnectionError):
@@ -512,7 +499,10 @@ class ConversationWorkflow:
 
     @staticmethod
     def _collected_points(state: MaterialCollectionState, file: FileExtraction | None) -> list[MaterialInputPoint]:
-        """沿用旧编号。同一网页跨轮重新提炼时追加新要点，保留不同内容。"""
+        """沿用旧编号。同一网页跨轮重新提炼时追加新要点，保留不同内容。
+
+        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果；file：本轮文件提炼结果，未处理文件时为 None。
+        """
         points = [MaterialInputPoint.model_validate(item) for item in state["prior_inputs"]]
         web = state["web"]
         additions = web_summary_points(extractions=web["page_extractions"]) if web else []
@@ -535,121 +525,17 @@ class ConversationWorkflow:
             seen.add(key)
         return points
 
-    @staticmethod
-    def _source_target(state: MaterialCollectionState) -> int:
-        """只使用指定文件或网页时，以请求提供的资料数为目标。"""
-        analysis = state["analysis"] or {}
-        plan = analysis.get("plan") or {}
-        if plan.get("source_mode") in {"file", "existing"}:
-            return 1
-        if state["web"] and state["web"].get("provided_urls_only"):
-            supplied = provided_web_candidates(state["question"])
-            return max(1, len(supplied)) + int(plan.get("source_mode") == "both")
-        return state["target_count"]
 
-    @staticmethod
-    def _covers_requested_sources(state: MaterialCollectionState, sources: Set[tuple[str, str]]) -> bool:
-        """明确指定的文件及网址应各有引用，补充链接不能替代指定资料。"""
-        plan = (state["analysis"] or {}).get("plan") or {}
-        mode = plan.get("source_mode")
-        if mode in {"file", "both"} and state["file_source_id"] and ("file", state["file_source_id"]) not in sources:
-            return False
-        if mode == "both" and not any(kind == "web" for kind, _ in sources):
-            return False
-        web = state["web"]
-        if not web or not web.get("provided_urls_only"):
-            return True
-        requested = {item["url"] for item in provided_web_candidates(state["question"])}
-        cited_urls = {url for page in web["pages"] if ("web", page["candidate_id"]) in sources
-                      for url in (page["requested_url"], page["final_url"])}
-        return requested <= cited_urls
 
-    @staticmethod
-    def _finalize(state: MaterialCollectionState) -> dict:
-        """先生成客观报告，再根据大纲和中断状态决定是否询问。"""
-        report = ConversationWorkflow._build_report(state)
-        if state["outline"]:
-            return ConversationWorkflow._finalize_outline(state, report)
-        if state["status"] == "interrupted":
-            return {"report": report, "waiting_question": None}
-        return ConversationWorkflow._question_for_missing_outline(state, report)
 
-    @staticmethod
-    def _build_report(state: MaterialCollectionState) -> dict:
-        """合并文件、网页及来源覆盖问题；来源数由实际引用计算。"""
-        summary = state["summary"]
-        referenced = {p for item in (summary or {}).get("points", []) for p in item["point_ids"]}
-        sources = {(ref["kind"], ref["source_id"]) for item in state["summary_inputs"]
-                   if item["point_id"] in referenced for ref in item["references"]}
-        issues = list((summary or {}).get("issues", []))
-        target = ConversationWorkflow._source_target(state)
-        web = state["web"]
-        file = state["file"]
-        web_report = web.get("report") if web else None
-        if web_report:
-            issues.extend({"type": "content_gap", "message": issue["message"], "point_ids": []}
-                          for issue in web_report["issues"]
-                          if issue["type"] in {"followup_unread", "webpage_read_failed", "search_failed",
-                                              "search_partially_failed", "workflow_failed", "review_timeout", "review_unfinished"})
-        if file and file.get("report") and file["status"] != "completed":
-            issues.append({"type": "content_gap", "message": file["report"]["message"], "point_ids": []})
-        if state["status"] == "interrupted" and state["outline"]:
-            issues.append({"type": "content_gap", "message": state["message"], "point_ids": []})
-        if state["outline"] and not ConversationWorkflow._covers_requested_sources(state, sources):
-            issues.append({"type": "source_requirement", "message": "本版大纲尚未覆盖全部指定资料。", "point_ids": []})
-        return {"web": web["report"] if web else None,
-                "file": file["report"] if file else None,
-                "source_count": len(sources) if state["outline"] or state["status"] != "interrupted" else None,
-                "target_source_count": target, "issues": issues}
 
-    @staticmethod
-    def _finalize_outline(state: MaterialCollectionState, report: dict) -> dict:
-        """区分正常大纲、模型回退草稿和未完成的行动计划。"""
-        outline_error = state["outline_error"]
-        if outline_error:
-            reason = {"model_timeout": "超时", "model_connection": "连接失败",
-                      "output_too_long": "输出超限"}.get(outline_error, "失败")
-            return {"status": "interrupted", "message": f"模型整理{reason}，已按提炼顺序生成带来源的草稿。",
-                    "report": report, "waiting_question": None}
-        # 开放搜索的读取失败与数量差额留在报告中。只有明确要求的资料缺失才提醒用户。
-        return {"status": "completed", "message": "大纲已生成。", "report": report, "waiting_question": None}
 
-    @staticmethod
-    def _question_for_missing_outline(state: MaterialCollectionState, report: dict) -> dict:
-        """没有大纲且未中断时，构造可继续补充资料的问题。"""
-        summary = state["summary"]
-        issues = report["issues"]
-        options = ["provide_materials"]
-        if summary and summary["points"]:
-            options.append("use_current")
-        options.append("end_conversation")
-        details = ["本轮没有形成可用大纲。"]
-        details.extend(item["message"] for item in issues[:3])
-        question = {"question_id": uuid4().hex, "question": "本轮暂无可用大纲，可以继续补充资料。",
-                    "reason": " ".join(details)[:1000],
-                    "options": options, "allow_free_text": False}
-        return {"status": "awaiting_user", "message": "本轮暂无可用大纲，可在下一轮补充资料。", "report": report, "question_kind": "materials", "outline": None,
-                "waiting_question": question}
 
-    @staticmethod
-    def _route_finalized(state: MaterialCollectionState) -> str:
-        """资料不足时询问；充分或中断则结束。"""
-        # finalize 已创建待回答问题时进入 ask；否则无需用户选择，直接结束本轮。
-        if state["waiting_question"]:
-            return "ask"
-        return END
 
-    @staticmethod
-    def _route_answer(state: MaterialCollectionState) -> str:
-        """澄清后重新分析；选择使用现有资料后重新汇总并生成大纲。"""
-        # running 表示用户选择继续：使用现有资料则汇总，否则用补充内容重新分析。
-        if state["status"] == "running":
-            return "summarize" if state["use_current"] else "analyze"
-        # 等待外部补充资料或用户结束任务时，本轮图不再执行其他节点。
-        return END
 
     @staticmethod
     def _ask(state: MaterialCollectionState) -> dict:
+        """参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。"""
         data = state["waiting_question"]
         if not data:
             raise ValueError("没有等待回答的问题。")
@@ -672,7 +558,10 @@ class ConversationWorkflow:
 
     @log_operation("workflow.ConversationWorkflow.answer")
     async def answer(self, *, thread_id: str, question_id: str, answer: str) -> MaterialCollectionState:
-        """恢复等待中的问题；补充资料后的实际处理尚未接入。"""
+        """恢复等待中的问题；补充资料后的实际处理尚未接入。
+
+        参数：thread_id：本次任务的检查点编号，用于定位同一工作流实例中的状态；question_id：等待回答的问题编号，用于匹配检查点中的问题；answer：用户对等待问题的回答。
+        """
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         snapshot = await self._graph.aget_state(config)
         question = snapshot.values.get("waiting_question")

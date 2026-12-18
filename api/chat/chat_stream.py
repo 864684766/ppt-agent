@@ -12,7 +12,7 @@ from api.transport.sse_encoder import encode_event
 from diagnostics.operation_logging import operation_scope, safe_error_location
 from domain.materials.outline_stream import outline_stream
 from models.chat.chat_request import ChatSubmission
-from workflows.materials.conversation_workflow import PreviousMaterialTaskNotFound
+from workflows.materials.conversation_workflow.conversation_workflow import PreviousMaterialTaskNotFound
 from workflows.materials.outline_preview import outline_preview
 from models.materials.material_summary import MaterialInputPoint
 from models.outlines.presentation_outline import PresentationOutline

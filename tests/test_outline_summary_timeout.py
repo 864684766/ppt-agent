@@ -1,5 +1,7 @@
 """使用固定的三国资料单独复现最终大纲编排及超时草稿。"""
 
+from workflows.materials.conversation_workflow.conversation_report import _finalize_outline
+
 import json
 from time import perf_counter
 from typing import cast
@@ -17,7 +19,7 @@ from integrations.llm.langchain_model_factory import create_langchain_model
 from integrations.llm.model_http_logging import log_model_headers, log_model_request
 from models.materials.material_collection_state import MaterialCollectionState
 from models.materials.material_summary import MaterialInputPoint, MaterialReference
-from workflows.materials.conversation_workflow import ConversationWorkflow
+from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
 
 
 QUESTION = "介绍一下三国"
@@ -69,7 +71,7 @@ def _timeout_result(error: Exception, points: list[MaterialInputPoint]) -> dict:
 
     # 收尾方法在超时分支只读取 outline_error。报告补入两条来源的实际计数。
     report = {"issues": [], "source_count": len(SOURCE_TEXTS), "target_source_count": 2}
-    final_status = ConversationWorkflow._finalize_outline(cast(MaterialCollectionState, fallback), report)
+    final_status = _finalize_outline(cast(MaterialCollectionState, fallback), report)
     return {**fallback, **final_status}
 
 
