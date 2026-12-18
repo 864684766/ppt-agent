@@ -9,6 +9,10 @@ class WebpageReadError(RuntimeError):
     """无法取得可用网页文本；不得携带响应原文、凭据或请求头。"""
 
 
+class WebpageSizeLimitError(WebpageReadError):
+    """网页 HTML 超过下载上限；调用方应跳过，不再用另一种方式重复读取。"""
+
+
 class HtmlDownloader(Protocol):
     """HTTP 和 Edge 共用下载约定，调用方随后统一提取正文。"""
 

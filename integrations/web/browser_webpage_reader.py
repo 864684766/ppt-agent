@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from diagnostics.operation_logging import log_operation
-from domain.web.webpage_reader_contract import WebpageReadError
+from domain.web.webpage_reader_contract import WebpageReadError, WebpageSizeLimitError
 
 
 
@@ -45,7 +45,7 @@ class BrowserWebpageReader:
                             raise WebpageReadError("浏览器跳转到了不支持的地址。")
                         html = await page.content()
                         if len(html.encode("utf-8")) > self._max_download_bytes:
-                            raise WebpageReadError("浏览器页面超过读取字节上限。")
+                            raise WebpageSizeLimitError("浏览器页面超过读取字节上限，已跳过。")
                         # 将 HTML 和重定向后的地址交回统一提取入口，随后关闭 Edge。
                         return html, page.url
                     finally:

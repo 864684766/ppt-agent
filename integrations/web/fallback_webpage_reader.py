@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from trafilatura import extract
 
-from domain.web.webpage_reader_contract import WebpageReadError, HtmlDownloader
+from domain.web.webpage_reader_contract import WebpageReadError, WebpageSizeLimitError, HtmlDownloader
 from integrations.web.html_link_extractor import HtmlLinkExtractor
 from models.web.webpage_content import WebpageContent
 
@@ -24,6 +24,10 @@ class FallbackWebpageReader:
         """先按 url 用 HTTP 获取 HTML；读取失败时尝试 Edge，再统一提取。"""
         try:
             html, final_url = await self._primary.read_html(url=url)
+        except WebpageSizeLimitError:
+            # 网页已超过读取预算，直接交给工作流跳过；不再启动浏览器重复下载。
+            logger.warning("event=webpage_size_limit")
+            raise
         except WebpageReadError:
             # 只处理预期的网页读取错误；取消和程序错误继续向上传播。
             logger.info("event=webpage_browser_fallback")

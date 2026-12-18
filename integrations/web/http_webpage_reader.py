@@ -8,7 +8,7 @@ import ssl
 import httpx
 
 from diagnostics.operation_logging import log_operation
-from domain.web.webpage_reader_contract import WebpageReadError
+from domain.web.webpage_reader_contract import WebpageReadError, WebpageSizeLimitError
 
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ class HttpWebpageReader:
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(body) + len(chunk) > self._max_download_bytes:
-                    raise WebpageReadError("网页超过下载字节上限，请选择更小的页面。")
+                    raise WebpageSizeLimitError("网页超过下载字节上限，已跳过。")
                 body.extend(chunk)
             final_url = str(response.url)
             header_encoding = response.charset_encoding
