@@ -7,7 +7,7 @@
 | templates/template_visual_analysis.md | integrations/templates/langchain_template_vision.py（外层读取并注入） | 当前视觉识别模块使用；真实测试入口为tests/test_template_vision.py |
 | web/research_query.md / web/research_review.md | 查询与检查子Agent（外层读取并注入） | 检查仅依据候选信息初筛；无法确认的明确要求留在检查结果中，相关候选仍可读取 |
 
-普通PPT概述任务中，网页和文件提炼提示建议每个分段提取1至3个主题要点，保留重要事实及来源；用户明确要求细节时按需求覆盖。该数量是模型提示，并非程序硬限制，结果需验证。
+概述按相关性选择核心事实，每条可独立取舍，易变信息保留适用时间。最终大纲按主题或阶段续页，用户明确限定页数时优先选核心事实。实际版面容量需要在排版阶段检查。
 
 该提示词定义视觉观察规则。输出字段Schema由适配器根据TemplateVisualAnalysis动态附加，避免提示词与数据模型重复维护字段定义。正式子Agent提示词后续按任务增加。
 
