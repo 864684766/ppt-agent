@@ -50,9 +50,9 @@ async def extract_page_chunks(*, web_agent: WebResearchAgentContract, extraction
         """参数：segment_index：当前分段在原文中的零起始位置。"""
         nonlocal preview_sent
         part_text = segments[segment_index]
-        # 每段沿用页面元数据和来源编号；仅首段携带链接，避免重复选择同一批链接。
-        chunk = {**page, "candidate_id": candidate_id, "text": part_text, "returned_chars": len(part_text),
-                 "segment_index": segment_index + 1, "segment_count": total_chunks,
+        # 来源编号和从 1 开始的段号用于程序追溯与诊断。仅首段负责选择链接。
+        chunk = {"title": page.get("title", ""), "candidate_id": candidate_id, "text": part_text,
+                 "segment_index": segment_index + 1,
                  "links": page["links"] if segment_index == 0 else []}
         part = await web_agent.extract_page(question=question, page=chunk)
         # 分段返回即可发送，完成的结果随后按原文顺序合并。

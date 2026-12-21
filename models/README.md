@@ -171,7 +171,9 @@ request_id、operation_id等是diagnostics管理的运行上下文与日志摘�
 
 ## 资料工作流与大纲
 
-网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据；`WebPageSelection` 保存模型返回的要点文字与链接地址，Agent 绑定当前网页编号后生成 `WebPageExtraction`，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
+网页资料整理：`web/web_research_summary.py` 中 `WebResearchPage` 是不含正文的网页元数据。工作流创建的 WebResearchPage 以 candidate_id、requested_url、final_url、title、text_hash（均为 str）和 truncated（bool）支持来源核对、去重及展示。WebPageExtractionRecord 仅保存 candidate_id（str）和 points（list[dict]，可为空），通过编号关联网页。上述内部字段必填。读取时间和字符统计仅保留在工具结果中。
+
+`WebPageSelection` 保存模型返回的要点文字与链接地址，Agent 绑定当前网页编号后生成 `WebPageExtraction`，`WebResearchSummary`、`WebSummaryPoint` 和 `WebContentIssue` 是累计要点的模型汇总及内容问题。工作流检查候选编号并维护 `ResearchState.page_extractions`；临时正文仅用于单页模型调用，不进入图状态或检查点，也不是已登记资料。
 
 网页内容包含最多100条静态链接links；ResearchState的max_pages限制读取次数，effective_count统计模型要点引用的来源数，summary.follow_links记录已读页面编号及其实际链接。该计数不保证事实可靠，也不保证识别语义转载。
 
@@ -234,7 +236,7 @@ ResearchState.summary_deferred 表示网页要点统一汇总留给上层；状�
 搜索候选TAVILY_SEARCH_URL 和 TAVILY_API_KEY由Settings读取，密钥不进入数据模型或工具输出。
 
 ChatRequest.previous_task_id 接受上一轮任务编号，ChatReadResponse 回显父轮并返回新的 task_id。ChatReadResponse.file_sources 将累计文件来源编号关联到文件名。MaterialCollectionState 通过 prior_topic、prior_inputs、prior_pages、file_sources 和 file_source_id 保留编排所需的上下文及来源。
-SearchReview：候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号及明确缺口继续独立校验。
+SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编号。候选检查的 feedback 为可选搜索建议。模型返回文本数组时合并文字，缺失或无法使用时默认为空字符串，相关编号及明确缺口继续独立校验。
 
 续轮需求分析可选择 existing/single，使用已继承要点直接生成新版大纲。需求分析仅查看前八条要点各最多三百字符和总条数；汇总仍使用完整要点。JSON 解析失败时再请求一次简短来源选择，仍需验证文件及联网约束。
 

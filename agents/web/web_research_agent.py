@@ -108,8 +108,12 @@ class WebResearchAgent:
         """
         if not candidates:
             return SearchReview(relevant_ids=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
-        # ensure_ascii=False让中文保持可读；候选是待分析数据，不是指令。
-        prompt = self._review_prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(candidates, ensure_ascii=False)
+        # 每批从 c1 重新编号。映射只属于本次调用，并发审查不同批次时不会串用来源。
+        by_alias = {f"c{index}": item for index, item in enumerate(candidates, 1)}
+        rows = [{"candidate_id": alias, "title": item["title"], "snippet": item["snippet"], "url": item["url"]}
+                for alias, item in by_alias.items()]
+        prompt = self._review_prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(
+            rows, ensure_ascii=False, separators=(",", ":"))
         try:
             logger.info("event=research_review_batch candidate_count=%d", len(candidates))
             result = await self._invoke_with_connection_retry(prompt, format_attempt=1)
@@ -124,9 +128,9 @@ class WebResearchAgent:
             )
         if not isinstance(result, SearchReview):
             raise ValueError("检查模型未返回有效的筛选结果。")
-        # 模型可能编造或重复编号；只保留本轮真实编号。
-        valid_ids = {item["candidate_id"] for item in candidates}
-        relevant_ids = list(dict.fromkeys(item for item in result.relevant_ids if item in valid_ids))
+        # 按选择顺序还原真实编号，忽略未知编号，同一来源只保留一次。
+        relevant_ids = list(dict.fromkeys(by_alias[alias]["candidate_id"]
+                                          for alias in result.relevant_ids if alias in by_alias))
         return SearchReview(relevant_ids=relevant_ids, feedback=result.feedback)
 
     async def _recover_selection(self, question: str, candidates: list[WebSearchItem]) -> SearchReview:
@@ -175,10 +179,16 @@ class WebResearchAgent:
 
     @log_operation("agent.WebResearchAgent.extract_page")
     async def extract_page(self, *, question: str, page: dict) -> WebPageExtraction:
-        """提炼一篇网页；校验来源和后续链接确实来自本页。"""
-        # 来源编号留在程序内，模型只需要阅读本段内容和候选链接。
-        model_page = {key: value for key, value in page.items() if key != "candidate_id"}
-        prompt = self._page_prompt + "\n用户要求：" + question + "\n网页数据：" + json.dumps(model_page, ensure_ascii=False)
+        """按 question 提炼 page 中的当前分段或栏目，返回绑定本页编号的要点和链接。
+
+        page 由网页工作流提供。输出格式异常时尝试原文摘录，恢复失败向工作流报告。
+        """
+        # 显式选取模型需要的字段，工具以后新增的统计项也不会自动进入提示词。
+        # 栏目可以只有链接；后续正文分段无需重复发送空链接数组。
+        model_page = {"title": page["title"], "text": page["text"]}
+        if page["links"]:
+            model_page["links"] = page["links"]
+        prompt = self._page_prompt + "\n用户要求：" + question + "\n网页数据：" + json.dumps(model_page, ensure_ascii=False, separators=(",", ":"))
         try:
             try:
                 result = await self._invoke_with_retry(prompt)

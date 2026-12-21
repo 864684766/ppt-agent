@@ -58,9 +58,6 @@ class WebResearchPage(TypedDict):
     final_url: str  # 跳转后的最终地址，用于确定性去重。
     title: str  # 网页标题。
     truncated: bool  # 本次提取的文字是否因长度限制被截断。
-    returned_chars: int  # 发送给提炼模型的字符数。
-    extracted_chars: int  # 读取器提取到的字符数。
-    fetched_at: str  # 读取时间，UTC。
     text_hash: str  # 本次返回正文的SHA-256，用于精确去重，不保存正文。
 
 
@@ -68,9 +65,6 @@ class WebPageExtractionRecord(TypedDict):
     """成功处理一篇网页后保存的来源信息及单页要点。"""
 
     candidate_id: str  # 本次候选编号，与网页元数据关联。
-    title: str  # 网页标题，供汇总时理解来源。
-    url: str  # 最终网页地址，不保证来源权威。
-    truncated: bool  # 单页提炼是否只看到了截断后的正文。
     points: list[dict]  # WebSummaryPoint序列化后的要点列表，可为空。
 
 

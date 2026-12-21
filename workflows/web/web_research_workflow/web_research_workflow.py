@@ -202,9 +202,8 @@ class WebResearchWorkflow:
             return {"read_index": state["read_index"] + 1, "needs_summary": False}
         # 此模型调用只接收当前网页；成功后只保存提炼要点和必要的网页元数据。
         notify_progress("extract")
-        # 元数据保留地址、标题、截断情况和读取统计，供去重、来源展示及报告使用。
-        metadata = {key: page[key] for key in ("requested_url", "final_url", "title", "truncated",
-                    "returned_chars", "extracted_chars", "fetched_at")}
+        # 地址用于核对指定来源，标题和截断状态供前端及报告使用。读取统计留在工具结果中。
+        metadata = {key: page[key] for key in ("requested_url", "final_url", "title", "truncated")}
         metadata.update(candidate_id=candidate["candidate_id"], text_hash=digest)
         try:
             extraction = await extract_page_chunks(web_agent=self._web_agent, extraction_concurrency=self._extraction_concurrency,
@@ -213,8 +212,7 @@ class WebResearchWorkflow:
             # 保存已完成分段并标记中断，后续不能将它们当成完整网页汇总。
             # 此处不前移read_index；失败类型由后续路由和报告说明。
             return {"pages": [*state["pages"], metadata], "page_extractions": [*state["page_extractions"], {
-                "candidate_id": candidate["candidate_id"], "title": page["title"], "url": page["final_url"],
-                "truncated": page["truncated"], "points": [point.model_dump() for point in error.extraction.points]}],
+                "candidate_id": candidate["candidate_id"], "points": [point.model_dump() for point in error.extraction.points]}],
                 "workflow_error_stage": "fetch", "workflow_error_kind": error.kind, "needs_summary": False}
         # 模型只建议可能跟进的链接；此处还会筛选同站链接并按URL去重，不立即读取。
         extra = select_followup_candidates(page=page, follow_links=extraction.follow_links,
@@ -228,8 +226,7 @@ class WebResearchWorkflow:
                 # 空要点不能改变累计汇总；仍保留页面、截断标记和跟进链接。
                 "accepted": [*state["accepted"], *extra], "needs_summary": bool(extraction.points),
                 "page_extractions": [*state["page_extractions"], {
-                    "candidate_id": candidate["candidate_id"], "title": page["title"],
-                    "url": page["final_url"], "truncated": page["truncated"],
+                    "candidate_id": candidate["candidate_id"],
                     "points": [point.model_dump() for point in extraction.points]}]}
 
 

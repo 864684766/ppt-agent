@@ -24,7 +24,7 @@ class SearchPlan(BaseModel):
 class SearchReview(BaseModel):
     """检查模型的结果；相关仅指摘要初筛，不表示事实或来源已核实。"""
 
-    # 必填；无合适候选时为[]。工作流会再次检查ID是否属于本轮候选。
+    # 模型只选本批短编号（如 c1），Agent 还原为真实编号后交给工作流。无匹配时为 []。
     relevant_ids: list[str] = Field(description="标题或摘要与主题或背景相关，且未明显违反用户明确限制的候选编号；无法确认时仍需读取核对。")
     # 必填；用于下轮改词，工作流会截取前300个字符避免输入持续变长。
     feedback: str = Field(default="", description="下一轮搜索建议，可省略。输出给工作流时始终为字符串。")

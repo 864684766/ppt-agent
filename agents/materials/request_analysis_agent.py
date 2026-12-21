@@ -66,7 +66,7 @@ class RequestAnalysisAgent:
             if not result.clarification and (uses_external_sources or needs_skill_draft):
                 # 新主题也可借助领域技能起草，续编已有资料时直接汇总。
                 # 来源和主题已确定后才查目录，普通问答和追问可省去一次模型调用。
-                result.skill_id = await self._match_outline_skill(payload)
+                result.skill_id = await self._match_outline_skill(message=message, topic=result.topic)
         except Exception as error:
             # 安全日志只包含类型和位置；不输出消息、提示词或模型原文。
             logger.error("event=request_analysis_failed error_location=%s", safe_error_location(error))
@@ -83,8 +83,11 @@ class RequestAnalysisAgent:
         return RequestAnalysisResult(status="completed", plan=result, error_code=None, message="需求分析完成。")
 
     @log_operation("agent.RequestAnalysisAgent._match_outline_skill")
-    async def _match_outline_skill(self, payload: dict) -> str | None:
-        """根据 payload 中的本轮需求和资料匹配技能，返回目录编号或 None。目录外编号会报错。"""
+    async def _match_outline_skill(self, *, message: str, topic: str) -> str | None:
+        """用工作流提供的对话请求 message 和意图分析确定的主题 topic 匹配目录。
+
+        返回本轮技能编号，无匹配时返回 None。目录外编号或无效响应会报错。
+        """
         if self._list_skills is None:
             return None
         listing = await self._list_skills.ainvoke({})
@@ -94,7 +97,8 @@ class RequestAnalysisAgent:
         # 提示词只展示期望的答案。完整 Schema 容易被模型照抄，返回值仍由 LangChain 校验。
         selector = self._chat_model.with_structured_output(OutlineSkillChoice, method="json_mode")
         choice = await selector.ainvoke([("system", self._skill_prompt), ("human", json.dumps(
-            {**payload, "本轮技能目录": candidates}, ensure_ascii=False))])
+            # 资料样本用于上一步判断是否需要补充资料，选技能时只传请求、主题和目录。
+            {"message": message, "本轮主题": topic, "本轮技能目录": candidates}, ensure_ascii=False))])
         if not isinstance(choice, OutlineSkillChoice):
             raise ValueError("模型未返回有效的技能选择。")
         if choice.skill_id is None:
