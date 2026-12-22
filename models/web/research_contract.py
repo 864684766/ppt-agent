@@ -9,13 +9,13 @@ TypedDict描述字典应有哪些字段，
 from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field, field_validator
-from models.web.search_web_contract import WebSearchItem
+from models.web.search_web_contract import SearchTimeFilter, WebSearchItem
 from models.web.web_research_summary import WebPageExtractionRecord, WebResearchPage, WebResearchReadFailure
 from models.web.research_report import ResearchReport
 
 
-class SearchPlan(BaseModel):
-    """模型生成、查询Agent使用的搜索计划；当前只有搜索词，不包含地址。"""
+class SearchPlan(SearchTimeFilter):
+    """模型生成的搜索词及可选网页发布时间条件，不包含地址。"""
 
     # 必填；长度是字符数而不是token数。搜索词会发送给外部搜索服务。
     query: str = Field(min_length=1, max_length=200, description="适合搜索引擎的简短搜索词，保留用户需求中的关键实体和限定。")

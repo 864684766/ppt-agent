@@ -1,11 +1,45 @@
 """search_web输入与公开输出；参数说明进入模型可见的JSON Schema。"""
 
-from typing import TypedDict
+from datetime import date
+from typing import Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-class SearchWebInput(BaseModel):
+class SearchTimeFilter(BaseModel):
+    """网页发布时间条件；事件发生时间应体现在搜索词中。
+
+    日期使用 YYYY-MM-DD；未设置时不限制。非法日期或冲突组合会被拒绝。
+    """
+
+    time_range: Literal["day", "week", "month", "year"] | None = Field(default=None, description="网页发布的相对时间范围；未限定时为 null。")
+    start_date: str | None = Field(default=None, description="网页发布日期起点，YYYY-MM-DD；未限定时为 null。")
+    end_date: str | None = Field(default=None, description="网页发布日期终点，YYYY-MM-DD；未限定时为 null。")
+    filter_by_published_date: bool = Field(default=False, description="严格按发布时间过滤并排除未知日期，仅用户明确要求严格限制网页发布日期时为 true。")
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def validate_date(cls, value: str | None) -> str | None:
+        """检查调用方提供的日期格式和实际日期；空值表示没有该边界。"""
+        if value is not None:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError("日期必须使用 YYYY-MM-DD 格式。")
+        return value
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "SearchTimeFilter":
+        """拒绝混用相对和绝对范围、倒置日期以及没有范围的严格过滤。"""
+        if self.time_range and (self.start_date or self.end_date):
+            raise ValueError("相对时间和指定日期范围不能同时使用。")
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期。")
+        if self.filter_by_published_date and not (self.time_range or self.start_date or self.end_date):
+            raise ValueError("严格过滤需要时间范围。")
+        return self
+
+
+class SearchWebInput(SearchTimeFilter):
     """仅开放当前适配器已支持的查询参数，不让模型选择供应商或密钥。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
@@ -32,6 +66,8 @@ class WebSearchItem(TypedDict):
     url: str
     # 搜索摘要，可能为空；不代表已抓取或核实原网页。
     snippet: str
+    # Tavily估计的发布或更新时间；未知时为None，不代表正文中事实的发生时间。
+    published_date: str | None
 
 
 class SearchWebOutput(TypedDict):

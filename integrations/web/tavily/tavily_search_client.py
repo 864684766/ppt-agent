@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from diagnostics.operation_logging import log_operation
 from domain.web.web_search_contract import WebSearchError
 from models.web.web_search_candidate import WebSearchCandidate
+from models.web.search_web_contract import SearchTimeFilter
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +28,25 @@ class TavilySearchClient:
         self._timeout_seconds = timeout_seconds
 
     @log_operation("web.TavilySearchClient.search")
-    async def search(self, *, query: str, max_results: int) -> tuple[WebSearchCandidate, ...]:
-        """返回转换后的网页候选；响应摘要不是已读取的正文。"""
+    async def search(self, *, query: str, max_results: int, time_range: str | None = None,
+                     start_date: str | None = None, end_date: str | None = None,
+                     filter_by_published_date: bool = False) -> tuple[WebSearchCandidate, ...]:
+        """按查询词和可选网页发布日期搜索；返回摘要及估计日期，服务失败抛 WebSearchError。"""
         if not self._api_key.get_secret_value().strip():
             raise WebSearchError("请在本机配置TAVILY_API_KEY。")
-        logger.info("event=search_input provider=tavily query_chars=%s max_results=%s", len(query), max_results)
+        time_filter = SearchTimeFilter(time_range=time_range, start_date=start_date, end_date=end_date,
+                                       filter_by_published_date=filter_by_published_date)
+        # 仅设置实际存在的时间范围，保留原有 basic 模式及关闭自动参数策略。
+        search_payload = {"query": query, "max_results": max_results, "search_depth": "basic",
+                          "include_answer": False, "include_raw_content": False, "auto_parameters": False,
+                          "include_published_date": True, **time_filter.model_dump(exclude_none=True)}
+        logger.info("event=search_input provider=tavily query_chars=%s max_results=%s time_range=%s start_date=%s end_date=%s strict=%s",
+                    len(query), max_results, time_range, start_date, end_date, filter_by_published_date)
         try:
             response = await self._client.post(
                 self._endpoint_url,
                 headers={"Authorization": "Bearer " + self._api_key.get_secret_value()},
-                json={"query": query, "max_results": max_results, "search_depth": "basic",
-                      "include_answer": False, "include_raw_content": False, "auto_parameters": False},
+                json=search_payload,
                 timeout=self._timeout_seconds, follow_redirects=False,
             )
             response.raise_for_status()
@@ -77,7 +86,8 @@ def parse_tavily_results(payload: object, *, max_results: int) -> tuple[WebSearc
         seen.add(url)
         items.append(WebSearchCandidate(candidate_id="web_" + sha256(url.encode("utf-8")).hexdigest(), url=url,
             title=item["title"].strip() if isinstance(item.get("title"), str) else "",
-            snippet=item["content"].strip() if isinstance(item.get("content"), str) else ""))
+            snippet=item["content"].strip() if isinstance(item.get("content"), str) else "",
+            published_date=item["published_date"].strip() or None if isinstance(item.get("published_date"), str) else None))
         if len(items) >= max_results:
             break
     return tuple(items)

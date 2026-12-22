@@ -7,6 +7,8 @@
 | templates/template_visual_analysis.md | integrations/templates/langchain_template_vision.py（外层读取并注入） | 当前视觉识别模块使用；真实测试入口为tests/test_template_vision.py |
 | web/research_query.md / web/research_review.md | 查询与检查子Agent（外层读取并注入） | 检查仅依据候选信息初筛；无法确认的明确要求留在检查结果中，相关候选仍可读取 |
 
+查询提示词区分事件发生时间和网页发布日期。所有查询均由模型规划可选时间条件，格式错误时重试完整计划；review把供应商估计日期当作参考。真实模型的时间理解及分类效果需复测。
+
 概述按相关性选择核心事实，每条可独立取舍，易变信息保留适用时间。最终大纲按主题或阶段续页，用户明确限定页数时优先选核心事实。实际版面容量需要在排版阶段检查。
 
 该提示词定义视觉观察规则。输出字段Schema由适配器根据TemplateVisualAnalysis动态附加，避免提示词与数据模型重复维护字段定义。正式子Agent提示词后续按任务增加。

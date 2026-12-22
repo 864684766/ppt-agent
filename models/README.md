@@ -19,7 +19,7 @@
 | 资料 | 块内读取的内部结果 | MaterialReadResult | [material_query_results.py](materials/material_query_results.py) |
 | 资料 | read_material 工具输入与公开输出 | ReadMaterialInput、ReadMaterialOutput、MaterialReadLocation | [read_material_contract.py](materials/read_material_contract.py) |
 | 联网 | 内部候选网页 | WebSearchCandidate | [web_search_candidate.py](web/web_search_candidate.py) |
-| 联网 | search_web输入与公开输出 | SearchWebInput、SearchWebOutput、WebSearchItem | [search_web_contract.py](web/search_web_contract.py) |
+| 联网 | 搜索时间条件、工具输入与公开输出 | SearchTimeFilter、SearchWebInput、SearchWebOutput、WebSearchItem | [search_web_contract.py](web/search_web_contract.py) |
 | 联网 | 独立网页资料收集的规划、审查及图状态；ResearchState的review_batches记录待检查批次，unreviewed记录超限未完成的候选 | SearchPlan、SearchReview、ResearchCandidate、ResearchState | [research_contract.py](web/research_contract.py) |
 | 联网 | fetch_webpage输入与公开输出 | FetchWebpageInput、FetchWebpageOutput | [fetch_webpage_contract.py](web/fetch_webpage_contract.py) |
 | 联网 | 内部网页内容与读取结果 | WebpageContent、WebpageReadResult | [webpage_content.py](web/webpage_content.py) |
@@ -102,6 +102,8 @@ MaterialReadResult由读取业务创建、工具适配使用，包含内部fragm
 ## 联网候选与资料来源的边界（2026-11-02）
 
 Tavily适配器将供应商结果创建为WebSearchCandidate → WebSearchClient协议交付业务 → search_web工具选择公开字段返回SearchWebOutput。SearchWebInput由运行时校验模型参数。实体为标准库dataclass，输入为Pydantic，公开输出为TypedDict；模型目录不导入执行层。已接入真实Tavily适配器。
+
+SearchTimeFilter由查询计划及search_web输入复用，time_range是相对发布日期范围，start_date和end_date是YYYY-MM-DD发布日期边界，均默认None且相对、绝对范围不能混用。filter_by_published_date默认False，True要求有范围并排除未知日期。WebSearchCandidate与WebSearchItem的published_date由Tavily估计发布或更新时间，未知为None，供review参考，不是事实时间。ResearchCandidate不保存该日期，网页提炼依赖正文中的事实时间。
 
 candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录source_id，不承诺创建可恢复的Store。研究流程的search_strategies另记请求策略。title/url/snippet不代表已抓取正文。fetch_webpage已能抓取静态网页；资料登记尚未接线，不能把工具结果当作可供共用资料工具使用的来源。当前不登记、不落盘、不保存查询历史。
 

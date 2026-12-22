@@ -12,6 +12,8 @@ class WebSearchError(RuntimeError):
 class WebSearchClient(Protocol):
     """替换搜索供应商只需实现此方法；连接生命周期由外层调用方管理。"""
 
-    async def search(self, *, query: str, max_results: int) -> tuple[WebSearchCandidate, ...]:
-        """返回候选网页；失败抛WebSearchError，任务取消正常向上传递。"""
+    async def search(self, *, query: str, max_results: int, time_range: str | None = None,
+                     start_date: str | None = None, end_date: str | None = None,
+                     filter_by_published_date: bool = False) -> tuple[WebSearchCandidate, ...]:
+        """用查询词、数量及可选发布日期条件搜索；服务失败抛 WebSearchError。"""
         ...

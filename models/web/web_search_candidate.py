@@ -19,3 +19,5 @@ class WebSearchCandidate:
     url: str
     # 供应商返回的搜索摘要，可为空；不是完整网页正文。
     snippet: str
+    # 搜索供应商估计的发布或更新时间，未知时为 None，不代表事实发生时间。
+    published_date: str | None = None

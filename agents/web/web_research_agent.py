@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
@@ -19,9 +20,6 @@ from models.web.search_web_contract import WebSearchItem
 from models.web.web_research_summary import WebFollowLink, WebPageExtraction, WebPageSelection, WebSummaryPoint
 
 logger = logging.getLogger(__name__)
-
-_PPT_TOPIC = re.compile(r"(?:请)?(?:帮我)?(?:做|制作)(?:一[个份])?关于([\w·《》、 ]{1,80}?)的\s*PPT[。！!]?\Z", re.I)
-
 
 def _log_review_parse_failure(error: OutputParserException) -> None:
     """只记录已知结构字段和错误种类，模型填入的原值可能包含资料正文。"""
@@ -67,35 +65,25 @@ class WebResearchAgent:
             ToolException: 搜索工具报告失败，交给外层工作流决定是否重试。
             模型、网络及输出解析的其他异常继续向上传递，不伪装成空结果。
         """
-        # await等待异步模型返回；不会在这里调用search_web以外的工具。
-        match = _PPT_TOPIC.fullmatch(question.strip()) if not feedback else None
-        if match and (topic := match[1].strip()):
-            logger.info("event=research_query_from_topic")
-            query = topic
-        else:
-            query = await self._plan_query(question, feedback)
-        result = await self._tool.ainvoke({"query": query, "max_results": 5})
-        return query, result["items"]
+        # 所有问题都生成同一份搜索计划，避免快捷搜索漏掉用户的时间条件。
+        plan = await self._plan_query(question, feedback)
+        result = await self._tool.ainvoke({**plan.model_dump(), "max_results": 5})
+        return plan.query, result["items"]
 
-    async def _plan_query(self, question: str, feedback: str) -> str:
-        """规划复杂查询。格式错误重试一次，持续失败保留解析异常供工作流报告。"""
-        messages = [("system", self._query_prompt), ("human", question + "\n上一轮反馈：" + (feedback or "无"))]
+    async def _plan_query(self, question: str, feedback: str) -> SearchPlan:
+        """根据用户要求和反馈生成搜索计划；解析失败重试一次，仍失败则向上报告。"""
+        # 相对日期需要参考当天，使用运行环境本地日期，不将模型训练日期当作今天。
+        today = datetime.now().astimezone().date().isoformat()
+        messages = [("system", self._query_prompt), ("human", "当前日期：" + today + "\n" + question + "\n上一轮反馈：" + (feedback or "无"))]
         try:
             plan = await self._planner.ainvoke(messages)
         except OutputParserException:
             logger.warning("event=research_query_format_retry")
-            if not self._query_recovery_prompt.strip():
-                plan = await self._planner.ainvoke(messages)
-            else:
-                reply = await self._model.ainvoke([("system", self._query_recovery_prompt), messages[1]])
-                # 只接受显式标记的一行短搜索词，避免把解释或整段资料发送给搜索引擎。
-                matches = re.findall(r"^搜索词[：:][ \t]*([^\r\n]+)$", reply.text.strip(), re.MULTILINE)
-                if len(matches) != 1 or not 1 <= len(matches[0].strip()) <= 200:
-                    raise OutputParserException("恢复结果未包含唯一的有效搜索词。") from None
-                plan = SearchPlan(query=matches[0].strip())
+            # 使用同一结构恢复完整计划，避免把明确的时间限制静默丢弃。
+            plan = await self._planner.ainvoke([("system", self._query_prompt + "\n" + self._query_recovery_prompt), messages[1]])
         if not isinstance(plan, SearchPlan):
             raise ValueError("查询模型未返回有效的搜索词。")
-        return plan.query
+        return plan
 
     @log_operation("agent.WebResearchAgent.review")
     async def review(self, *, question: str, candidates: list[WebSearchItem]) -> SearchReview:
@@ -110,7 +98,8 @@ class WebResearchAgent:
             return SearchReview(relevant_ids=[], feedback="本轮没有候选，请尝试其他搜索引擎或调整搜索词。")
         # 每批从 c1 重新编号。映射只属于本次调用，并发审查不同批次时不会串用来源。
         by_alias = {f"c{index}": item for index, item in enumerate(candidates, 1)}
-        rows = [{"candidate_id": alias, "title": item["title"], "snippet": item["snippet"], "url": item["url"]}
+        rows = [{"candidate_id": alias, "title": item["title"], "snippet": item["snippet"], "url": item["url"],
+                 "published_date": item["published_date"]}
                 for alias, item in by_alias.items()]
         prompt = self._review_prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(
             rows, ensure_ascii=False, separators=(",", ":"))
@@ -135,7 +124,8 @@ class WebResearchAgent:
 
     async def _recover_selection(self, question: str, candidates: list[WebSearchItem]) -> SearchReview:
         """格式恢复只选本批待阅读网页，短序号映射回真实编号。"""
-        rows = [{"序号": index, "标题": item["title"], "摘要": item["snippet"], "网址": item["url"]}
+        rows = [{"序号": index, "标题": item["title"], "摘要": item["snippet"], "网址": item["url"],
+                 "网页日期": item["published_date"]}
                 for index, item in enumerate(candidates, 1)]
         reply = await self._model.ainvoke([("system", self._selection_prompt),
             ("human", json.dumps({"用户要求": question, "候选": rows}, ensure_ascii=False))])
