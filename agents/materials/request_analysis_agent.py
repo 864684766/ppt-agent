@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import date
 from typing import Literal
 from langchain_core.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
@@ -36,6 +37,8 @@ class RequestAnalysisAgent:
             return RequestAnalysisResult(status="failed", plan=None, error_code="invalid_input", message="需求分析输入无效，请检查消息和资料选项。")
         payload = {"message": message, "has_file": has_file, "allow_web": allow_web,
                    "previous_point_count": len(previous_points), "previous_point_samples": [p[:300] for p in previous_points[:8]]}
+        # 主题会影响后续搜索。提供本地日期作为解释相对年份的依据，保留原话供引用核对。
+        payload["current_date"] = date.today().isoformat()
         try:
             request = ("human", json.dumps(payload, ensure_ascii=False))
             try:

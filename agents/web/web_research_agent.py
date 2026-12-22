@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import date
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
@@ -71,19 +71,22 @@ class WebResearchAgent:
         return plan.query, result["items"]
 
     async def _plan_query(self, question: str, feedback: str) -> SearchPlan:
-        """根据用户要求和反馈生成搜索计划；解析失败重试一次，仍失败则向上报告。"""
-        # 相对日期需要参考当天，使用运行环境本地日期，不将模型训练日期当作今天。
-        today = datetime.now().astimezone().date().isoformat()
-        messages = [("system", self._query_prompt), ("human", "当前日期：" + today + "\n" + question + "\n上一轮反馈：" + (feedback or "无"))]
-        try:
-            plan = await self._planner.ainvoke(messages)
-        except OutputParserException:
-            logger.warning("event=research_query_format_retry")
-            # 使用同一结构恢复完整计划，避免把明确的时间限制静默丢弃。
-            plan = await self._planner.ainvoke([("system", self._query_prompt + "\n" + self._query_recovery_prompt), messages[1]])
-        if not isinstance(plan, SearchPlan):
-            raise ValueError("查询模型未返回有效的搜索词。")
-        return plan
+        """根据 question、feedback 和本地日期规划查询；格式或日期校验失败最多重试一次。"""
+        today = date.today()
+        # 原始要求优先于上一轮反馈和模型概括的主题，两次尝试使用同一日期。
+        request = f"当前日期：{today}\n{question}\n上一轮反馈：{feedback or '无'}"
+        for attempt in range(2):
+            rules = self._query_prompt if not attempt else self._query_prompt + "\n" + self._query_recovery_prompt
+            try:
+                plan = await self._planner.ainvoke([("system", rules), ("human", request)])
+                if not isinstance(plan, SearchPlan):
+                    raise OutputParserException("查询模型未返回有效的搜索计划。")
+                return plan
+            except OutputParserException:
+                if attempt:
+                    raise
+                logger.warning("event=research_query_plan_retry")
+        raise RuntimeError("搜索计划重试流程异常结束。")
 
     @log_operation("agent.WebResearchAgent.review")
     async def review(self, *, question: str, candidates: list[WebSearchItem]) -> SearchReview:
@@ -101,7 +104,7 @@ class WebResearchAgent:
         rows = [{"candidate_id": alias, "title": item["title"], "snippet": item["snippet"], "url": item["url"],
                  "published_date": item["published_date"]}
                 for alias, item in by_alias.items()]
-        prompt = self._review_prompt + "\n用户要求：" + question + "\n候选数据：" + json.dumps(
+        prompt = self._review_prompt + f"\n当前日期：{date.today()}\n用户要求：" + question + "\n候选数据：" + json.dumps(
             rows, ensure_ascii=False, separators=(",", ":"))
         try:
             logger.info("event=research_review_batch candidate_count=%d", len(candidates))
@@ -128,7 +131,7 @@ class WebResearchAgent:
                  "网页日期": item["published_date"]}
                 for index, item in enumerate(candidates, 1)]
         reply = await self._model.ainvoke([("system", self._selection_prompt),
-            ("human", json.dumps({"用户要求": question, "候选": rows}, ensure_ascii=False))])
+            ("human", json.dumps({"当前日期": date.today().isoformat(), "用户要求": question, "候选": rows}, ensure_ascii=False))])
         selection = re.findall(r"^选择[：:]\s*([0-9]+(?:\s*[,，]\s*[0-9]+)*)[ \t]*$", reply.text.strip(), re.MULTILINE)
         if len(selection) != 1:
             raise OutputParserException("候选检查恢复结果无法解析。")
