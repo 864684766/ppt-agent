@@ -14,11 +14,11 @@ class WebpageLink(TypedDict):
 class WebpageContent:
     """创建方为网页适配器；业务层读取后生成公开工具结果。"""
 
-    # 跟随HTTP重定向后实际读取的网页地址。
+    # 跟随HTTP或静态HTML跳转后实际读取的地址。
     final_url: str
-    # HTML的title文本；不存在时为空，不由模型猜测。
+    # HTML的title文本；PDF或不存在时为空，不由模型猜测。
     title: str
-    # 从HTML提取的可读文本，未按工具max_chars截断；不含原始HTML。
+    # HTML正文或PDF文字/OCR结果，未按工具max_chars截断。
     text: str
     # 完成读取时的UTC时间，ISO 8601格式，非网页发布日期。
     fetched_at: str

@@ -17,8 +17,8 @@ class BrowserWebpageReader:
         self._timeout_seconds = timeout_seconds
         self._max_download_bytes = max_download_bytes
 
-    @log_operation("web.BrowserWebpageReader.read_html")
-    async def read_html(self, *, url: str) -> tuple[str, str]:
+    @log_operation("web.BrowserWebpageReader.download")
+    async def download(self, *, url: str) -> tuple[str, str]:
         """在线程内运行独立事件循环，兼容Windows服务中无法启动子进程的事件循环。"""
         return await asyncio.to_thread(lambda: asyncio.run(self._read_in_browser(url)))
 

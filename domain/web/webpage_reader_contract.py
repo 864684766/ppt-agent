@@ -13,11 +13,11 @@ class WebpageSizeLimitError(WebpageReadError):
     """网页 HTML 超过下载上限；调用方应跳过，不再用另一种方式重复读取。"""
 
 
-class HtmlDownloader(Protocol):
-    """HTTP 和 Edge 共用下载约定，调用方随后统一提取正文。"""
+class WebContentDownloader(Protocol):
+    """HTTP 和 Edge 共用下载约定，返回 HTML 字符串或 PDF 字节。"""
 
-    async def read_html(self, *, url: str) -> tuple[str, str]:
-        """按 url 获取 HTML，返回已解码原文和最终地址；失败抛 WebpageReadError。"""
+    async def download(self, *, url: str) -> tuple[str | bytes, str]:
+        """按 url 获取 HTML 或 PDF 与最终地址；失败抛 WebpageReadError。"""
         ...
 
 

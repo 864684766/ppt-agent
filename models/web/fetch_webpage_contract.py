@@ -14,7 +14,7 @@ class FetchWebpageInput(BaseModel):
     url: str = Field(min_length=1, max_length=4096, description=(
         "必填，要读取的公开HTTP/HTTPS网页完整地址，通常取自search_web的items[].url。"
         "例如https://dg.cnsoc.org/；不能填candidate_id、本地文件路径或搜索词。"
-        "读取HTML；宿主可启用禁用网页脚本的 Edge 备用读取，不登录、不处理PDF附件。"
+        "读取HTML或PDF，跟随HTTP及静态HTML跳转；Edge备用读取禁用网页脚本，不登录。"
     ))
     max_chars: int = Field(default=12000, ge=100, le=50000, description=(
         "返回正文最多包含的Unicode字符数，范围100至50000，默认12000。"
@@ -27,11 +27,11 @@ class FetchWebpageOutput(TypedDict):
 
     # 本次输入的网页地址，已去掉首尾空白。
     requested_url: str
-    # 实际读取地址，可能因HTTP重定向而不同。
+    # 实际读取地址，可能因HTTP或静态HTML跳转而不同。
     final_url: str
-    # HTML标题；缺失时为空字符串，不保证等于搜索结果标题。
+    # HTML标题；PDF和缺失标题时为空，不保证等于搜索结果标题。
     title: str
-    # Trafilatura 提取的正文，未提取到时为空字符串，不是搜索摘要，未核实事实。
+    # HTML正文或PDF文字/OCR结果；网页未提取到时可为空，未核实事实。
     text: str
     # 本次text的字符数，不是token数。
     returned_chars: int

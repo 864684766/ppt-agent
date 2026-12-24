@@ -105,7 +105,7 @@ Tavily适配器将供应商结果创建为WebSearchCandidate → WebSearchClient
 
 SearchTimeFilter由查询计划及search_web输入复用，time_range是相对发布日期范围，start_date和end_date是YYYY-MM-DD发布日期边界，均默认None且相对、绝对范围不能混用。filter_by_published_date默认False，True要求有范围并排除未知日期。WebSearchCandidate与WebSearchItem的published_date由Tavily估计发布或更新时间，未知为None，供review参考，不是事实时间。ResearchCandidate不保存该日期，网页提炼依赖正文中的事实时间。
 
-candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录source_id，不承诺创建可恢复的Store。研究流程的search_strategies另记请求策略。title/url/snippet不代表已抓取正文。fetch_webpage已能抓取静态网页；资料登记尚未接线，不能把工具结果当作可供共用资料工具使用的来源。当前不登记、不落盘、不保存查询历史。
+candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录source_id，不承诺创建可恢复的Store。研究流程的search_strategies另记请求策略。title/url/snippet不代表已抓取正文。fetch_webpage可读取静态网页与PDF，并跟随HTTP及静态HTML跳转；资料登记尚未接线，不能把工具结果当作可供共用资料工具使用的来源。当前不登记、不落盘、不保存查询历史。
 
 ## 字段说明约定（2026-11-03）
 
@@ -113,7 +113,7 @@ candidate_id由URL的SHA-256生成，标识候选链接，不是资料目录sour
 
 ## 网页读取数据流（2026-11-03）
 
-HttpWebpageReader创建WebpageContent → WebpageReader协议返回业务 → read_webpage创建WebpageReadResult → fetch_webpage工具组装FetchWebpageOutput。FetchWebpageInput由运行时校验，输入说明通过Field进入Schema。内部dataclass只依赖标准库，不反向依赖执行层；公开输出不含本机路径或项目内部状态。没有创建资料source_id/版本或新的Store。字段及真实搜索测试见[网页读取调试说明](../docs/调试/fetch_webpage调试说明.md)。
+HttpWebpageReader下载HTML或PDF → FallbackWebpageReader提取正文并创建WebpageContent → WebpageReader协议返回业务 → read_webpage创建WebpageReadResult → fetch_webpage工具组装FetchWebpageOutput。FetchWebpageInput由运行时校验，输入说明通过Field进入Schema。内部dataclass只依赖标准库，不反向依赖执行层；公开输出不含本机路径或项目内部状态。没有创建资料source_id/版本或新的Store。字段及真实搜索测试见[网页读取调试说明](../docs/调试/fetch_webpage调试说明.md)。
 
 ## 技能发现数据流（2026-11-04）
 
@@ -260,6 +260,6 @@ RequestAnalysis.topic 是本轮主题名。TopicMaterials 由对话图创建，�
 
 RequestAnalysis.clarification 默认空字符串表示无需追问。来源未确定时必须填写具体问题。
 
-fetch_webpage 的 text 为 Trafilatura 提取的正文，空正文页仍可返回 links 供指定栏目选择后续文章。
+fetch_webpage 的 text 为 Trafilatura 提取的网页正文或 PDF 文字/OCR结果，空HTML正文页仍可返回 links。PDF不提供页面链接与页码，部分页无文字仅记日志。
 
 Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，默认 https://api.tavily.com/search）及 TAVILY_API_KEY；候选仅含编号、标题、网址、摘要。

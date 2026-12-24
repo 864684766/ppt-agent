@@ -44,7 +44,7 @@ async def test_fetch_url_download() -> None:
         reader = HttpWebpageReader(client=client, timeout_seconds=settings.webpage_timeout_seconds,
                                    max_download_bytes=settings.webpage_max_download_bytes)
         try:
-            project_html, final_url = await reader.read_html(url=SAMPLE_URL)
+            project_html, final_url = await reader.download(url=SAMPLE_URL)
         except WebpageReadError as error:
             # 一方读取失败仍运行另一方，方便对比同一个网址的访问结果。
             print(f"项目下载失败：{error}")

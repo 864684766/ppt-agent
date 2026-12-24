@@ -17,23 +17,23 @@ async def test_navigation_keeps_links_without_becoming_article(denied):
     url = "https://example.org/list"
     snapshot = ('<title>栏目</title><nav><a href="/article">文章入口</a></nav>', url)
     primary, browser = AsyncMock(), AsyncMock()
-    primary.read_html.return_value = browser.read_html.return_value = snapshot
+    primary.download.return_value = browser.download.return_value = snapshot
     if denied:
-        primary.read_html.side_effect = WebpageReadError("HTTP 403")
+        primary.download.side_effect = WebpageReadError("HTTP 403")
     page = await FallbackWebpageReader(primary=primary, browser=browser).read(url=url)
     assert (page.title, page.text) == ("栏目", "")
     assert list(page.links) == [{"text": "文章入口", "url": "https://example.org/article"}]
-    assert browser.read_html.await_count == int(denied)
+    assert browser.download.await_count == int(denied)
 
 
 @pytest.mark.asyncio
 async def test_timeout_triggers_edge():
     """HTTP 超时后尝试 Edge，最终 HTML 仍经过同一个正文提取入口。"""
     primary, browser = AsyncMock(), AsyncMock()
-    primary.read_html.side_effect = WebpageReadError("网页读取超时")
-    browser.read_html.return_value = ("<title>示例</title>", "https://example.org")
+    primary.download.side_effect = WebpageReadError("网页读取超时")
+    browser.download.return_value = ("<title>示例</title>", "https://example.org")
     page = await FallbackWebpageReader(primary=primary, browser=browser).read(url="https://example.org")
-    browser.read_html.assert_awaited_once()
+    browser.download.assert_awaited_once()
     assert page.title == "示例"
 
 
@@ -44,10 +44,10 @@ async def test_size_limit_skips_edge_and_next_candidate_is_selected(caplog):
     from workflows.web.web_research_workflow.research_routes import _after_fetch
 
     primary, browser = AsyncMock(), AsyncMock()
-    primary.read_html.side_effect = WebpageSizeLimitError("网页超过下载字节上限，已跳过。")
+    primary.download.side_effect = WebpageSizeLimitError("网页超过下载字节上限，已跳过。")
     with pytest.raises(WebpageSizeLimitError):
         await FallbackWebpageReader(primary=primary, browser=browser).read(url="https://example.org/large")
-    browser.read_html.assert_not_awaited()
+    browser.download.assert_not_awaited()
     assert "event=webpage_size_limit" in caplog.text
 
     workflow = WebResearchWorkflow.__new__(WebResearchWorkflow)

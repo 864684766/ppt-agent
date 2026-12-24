@@ -6,8 +6,11 @@ from datetime import datetime, timezone
 
 from trafilatura import extract
 
-from domain.web.webpage_reader_contract import WebpageReadError, WebpageSizeLimitError, HtmlDownloader
+from domain.web.webpage_reader_contract import WebpageReadError, WebpageSizeLimitError, WebContentDownloader
+from domain.documents.document_reader_contract import DocumentReader, DocumentReadError
+from integrations.documents.pdf_document_reader import PdfDocumentReader
 from integrations.web.html_link_extractor import HtmlLinkExtractor
+from models.documents.document_content import DocumentReadLimits
 from models.web.webpage_content import WebpageContent
 
 logger = logging.getLogger(__name__)
@@ -16,14 +19,23 @@ logger = logging.getLogger(__name__)
 class FallbackWebpageReader:
     """依次使用HTTP和浏览器读取器；依赖及资源生命周期由调用方管理。"""
 
-    def __init__(self, *, primary: HtmlDownloader, browser: HtmlDownloader) -> None:
+    def __init__(self, *, primary: WebContentDownloader, browser: WebContentDownloader,
+                 pdf_reader: DocumentReader | None = None, pdf_limits: DocumentReadLimits | None = None) -> None:
+        """保存读取依赖，不发请求或解析文件。
+
+        primary 和 browser 由调用方注入，分别负责首选和备用下载。
+        pdf_reader 负责解析PDF，pdf_limits 限制读取规模；省略时只读取
+        PDF文字层，不执行OCR。依赖及连接的生命周期由调用方管理。
+        """
         self._primary = primary
         self._browser = browser
+        self._pdf_reader = pdf_reader or PdfDocumentReader()
+        self._pdf_limits = pdf_limits or DocumentReadLimits()
 
     async def read(self, *, url: str) -> WebpageContent:
-        """先按 url 用 HTTP 获取 HTML；读取失败时尝试 Edge，再统一提取。"""
+        """下载网页或PDF；HTTP失败尝试Edge，返回统一网页内容，失败抛WebpageReadError。"""
         try:
-            html, final_url = await self._primary.read_html(url=url)
+            downloaded, final_url = await self._primary.download(url=url)
         except WebpageSizeLimitError:
             # 网页已超过读取预算，直接交给工作流跳过；不再启动浏览器重复下载。
             logger.warning("event=webpage_size_limit")
@@ -31,10 +43,23 @@ class FallbackWebpageReader:
         except WebpageReadError:
             # 只处理预期的网页读取错误；取消和程序错误继续向上传播。
             logger.info("event=webpage_browser_fallback")
-            html, final_url = await self._browser.read_html(url=url)
+            downloaded, final_url = await self._browser.download(url=url)
 
+        # 字节表示PDF，交给现有文档读取器；其解析和可选OCR均在线程中执行。
+        if isinstance(downloaded, bytes):
+            try:
+                document = await asyncio.to_thread(self._pdf_reader.read, content=downloaded, limits=self._pdf_limits)
+            except DocumentReadError as error:
+                raise WebpageReadError(str(error)) from None
+            if document.pages_without_text:
+                logger.warning("event=webpage_pdf_missing_text page_count=%d", len(document.pages_without_text))
+            text = "\n\n".join(block.text for block in document.blocks)
+            if not text.strip():
+                raise WebpageReadError("PDF没有可读取的文字，请检查文件是否为扫描件或OCR是否可用。")
+            return WebpageContent(final_url=final_url, title="", text=text,
+                                  fetched_at=datetime.now(timezone.utc).isoformat())
         # 两条下载路径在这里汇合；同步解析放在线程中，避免大页面阻塞其他异步请求。
-        return await asyncio.to_thread(extract_webpage_content, html, final_url)
+        return await asyncio.to_thread(extract_webpage_content, downloaded, final_url)
 
 
 def extract_webpage_content(html: str, final_url: str) -> WebpageContent:
