@@ -302,25 +302,34 @@ class MaterialSummaryAgent:
         if final:
             logger.info("event=material_final_start input_points=%d input_chars=%d include_outline=%s target_sources=%d",
                         len(data), len(message), make_outline, target_count)
-        try:
-            if make_outline and identifiers is not None and outline_stream.get() is not None:
-                response = await self._stream_outline(message, data, allowed, identifiers)
-            else:
-                response = await self._invoke_with_retry(model, message, retry_connection=not final)
-        except LengthFinishReasonError:
-            # 中间批次交给 _batch 拆分。最终大纲交给上层处理。此处只重试最终纯文字汇总。
-            if not final or make_outline:
-                raise
-            logger.warning("event=material_final_length_retry")
-            response = await self._invoke_with_retry(model, message + "\n" + self._final_retry_prompt, retry_connection=False)
-        try:
-            result = self._to_summary(response, data)
-        except ValidationError as error:
-            raise MaterialSummaryOutputError("模型返回的大纲结构无效。") from error
-        if (any(not set(point.point_ids).issubset(allowed) for point in result.points)
-                or any(not set(issue.point_ids).issubset(allowed) for issue in result.issues)):
-            raise MaterialSummaryOutputError("汇总或大纲引用了不存在的要点编号。")
-        return result
+        # 模型偶尔把页面条目 key（k1）误写进问题的来源编号（p1）。
+        # 不猜测替换关系，而是告知模型约定并让它重新输出；再次出错即报告失败。
+        for attempt in range(2 if make_outline else 1):
+            request = message
+            if attempt:
+                request += "\n上次编号无效。sections.keys 只用条目 key，issues.point_ids 只用输入的 point_ids；重新输出完整 JSON。"
+            try:
+                if make_outline and identifiers is not None and outline_stream.get() is not None:
+                    response = await self._stream_outline(request, data, allowed, identifiers)
+                else:
+                    response = await self._invoke_with_retry(model, request, retry_connection=not final)
+            except LengthFinishReasonError:
+                # 中间批次交给 _batch 拆分；最终纯文字汇总可按已有规则精简重试。
+                if not final or make_outline:
+                    raise
+                logger.warning("event=material_final_length_retry")
+                response = await self._invoke_with_retry(model, request + "\n" + self._final_retry_prompt, retry_connection=False)
+            try:
+                result = self._to_summary(response, data)
+                if (any(not set(point.point_ids).issubset(allowed) for point in result.points)
+                        or any(not set(issue.point_ids).issubset(allowed) for issue in result.issues)):
+                    raise MaterialSummaryOutputError("汇总或大纲引用了不存在的要点编号。")
+                return result
+            except (ValidationError, MaterialSummaryOutputError) as error:
+                if attempt or not make_outline:
+                    raise MaterialSummaryOutputError("模型返回的大纲结构或引用无效。") from error
+                logger.warning("event=material_outline_reference_retry")
+        raise MaterialSummaryOutputError("模型返回的大纲结构或引用无效。")
 
     async def _stream_outline(self, message: str, data: list[dict], allowed: set[str],
                               identifiers: MaterialModelIdentifiers) -> MaterialOutlineDraft:

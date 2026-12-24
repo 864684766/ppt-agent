@@ -109,13 +109,23 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           setNotice(result.notice)
           if (result.outline) {
             // 中断时的草稿可能不完整，不能用它覆盖用户已有的页面。
-            if (previousOutline && result.status !== 'completed') return
+            if (previousOutline && result.status !== 'completed') {
+              // 草稿未通过检查，不覆盖原页。切回聊天区展示失败原因及重试入口。
+              setOutline(previousOutline)
+              setDraft(previousDraft)
+              setChanges({ indices: [], label: '' })
+              setView('chat')
+              return
+            }
             const plan = result.analysis?.plan ?? null
             const merged = mergeOutline(previousOutline, result.outline, plan, deletedPoints.current)
             setOutline(merged.outline)
             setChanges({ indices: merged.changed, label: plan?.outline_action.startsWith('append') ? '本轮新增' : '本轮修改' })
+            // 大纲视图也展示资料缺口和冲突，避免用户只看到页面而错过限定条件。
+            const issueMessages = result.report?.issues.map(issue => issue.message) ?? []
+            const outlineNotice = [merged.notice || result.notice, ...issueMessages].filter(Boolean).join(' ')
+            setNotice(outlineNotice)
             if (merged.notice) {
-              setNotice(merged.notice)
               update(turn => ({ ...turn, result: { ...result, notice: merged.notice } }))
             }
             setDraft(Boolean(result.outline_error))
@@ -141,7 +151,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} awaitingUser={turn.result?.status === 'awaiting_user'} incomplete={Boolean(turn.error) || turn.result?.status === 'interrupted'} />
-        {turn.result && <>{<p>{turn.result.notice}</p>}{!turn.result.outline && turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
+        {turn.result && <>{<p>{turn.result.notice}</p>}{turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.report?.issues.length ? <div className="result-warning"><p>资料存在需要注意的问题</p><ul>{turn.result.report.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul></div> : null}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
           disabled={busy || previousTaskId !== turn.result.task_id}
           onChoose={option => {
             // 选项与当前草稿附件一起发给提问的任务，避免点击旧卡片覆盖新一轮。
@@ -149,7 +159,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
             if (!questionTaskId || questionTaskId !== previousTaskId || busy) return
             setFile(null)
             void run({ message: option, file, previousTaskId: questionTaskId })
-          }} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
+          }} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
     {view === 'outline' && outline && <OutlinePanel changes={changes} outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}

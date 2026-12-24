@@ -58,6 +58,25 @@ async def test_followup_then_extend():
     assert summary.summarize.await_count == 3
 
 
+@pytest.mark.asyncio
+async def test_target_page_title_is_passed_to_search():
+    """按页序号补充资料时，搜索规划能看到分析阶段确定的目标页标题。"""
+    from langchain_core.runnables import RunnableConfig
+
+    workflow = ConversationWorkflow.__new__(ConversationWorkflow)
+    workflow._web = AsyncMock()
+    workflow._web.run.return_value = {"status": "collected"}
+    state = {
+        "question": "在第三页补充应急处置", "prior_topic": "海洋生物",
+        "analysis": {"plan": {"target_title": "蓝环章鱼", "execution_order": "single"}},
+        "file": None, "target_count": 2,
+    }
+    config: RunnableConfig = {"configurable": {"thread_id": "followup"}}
+    await workflow._collect_web(state, config)
+    question = workflow._web.run.await_args.kwargs["question"]
+    assert "本轮指定的大纲页面：蓝环章鱼" in question
+
+
 def test_single_page_keeps_evidence_and_explicit_multiple_pages():
     """模型擅自分页时保留全部引用，首稿和用户明确指定多页时保留分页。"""
     from domain.materials.outline_revision import apply_page_scope

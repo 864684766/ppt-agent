@@ -425,8 +425,13 @@ class ConversationWorkflow:
                 for item in provided_web_candidates(topic):
                     topic = topic.replace(item["url"], "")
                 question = f"本轮主题：{topic}\n用户要求：{question}"
-            file = state["file"]
             analysis = state["analysis"]
+            plan = (analysis or {}).get("plan") or {}
+            if plan.get("target_title"):
+                # “第三页”本身不包含搜索对象。分析阶段已核对该标题唯一，
+                # 把它交给搜索规划模型，帮助区分目标页与整份大纲中的其他主题。
+                question += f"\n本轮指定的大纲页面：{plan['target_title']}"
+            file = state["file"]
             if file and analysis and analysis.get("plan") and analysis["plan"]["execution_order"] == "file_then_web":
                 points = file.get("points", [])
                 if not points:

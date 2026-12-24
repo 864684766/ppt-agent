@@ -4,5 +4,6 @@ export type Outline = { title: string; slides: { role: string; title: string; vi
 export type Question = { question: string; reason: string; options: string[]; allow_free_text: boolean }
 // 需求分析返回本轮操作。修改页时 target_title 必须与屏幕上的原页标题唯一匹配。
 export type PagePlan = { outline_action: 'append' | 'append_many' | 'extend' | 'replace'; target_title: string | null }
-export type ChatResult = { analysis: {plan: PagePlan | null} | null; task_id: string; status: 'completed' | 'awaiting_user' | 'interrupted'; notice: string; outline: Outline | null; outline_error: string | null; waiting_question: Question | null }
+// report.issues 是汇总阶段发现的缺口和冲突，供用户查看，不代表事实已经核验。
+export type ChatResult = { analysis: {plan: PagePlan | null} | null; task_id: string; status: 'completed' | 'awaiting_user' | 'interrupted'; notice: string; outline: Outline | null; outline_error: string | null; waiting_question: Question | null; report?: { issues: { type: string; message: string }[] } | null }
 export type StreamEvent = { event: string; data: Record<string, unknown> }
