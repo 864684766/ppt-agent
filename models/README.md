@@ -205,7 +205,7 @@ FileExtraction.resume_id：中断时为同一Agent实例内一次性恢复编号
 
 通用汇总内部契约：materials/material_summary.py的MaterialInputPoint由转换函数创建并供MaterialSummaryAgent使用；MaterialReference记录来源类型、调用方来源编号及文件块编号；MaterialSummary的point_ids引用输入要点，通过references_for还原来源。均非HTTP公开模型，编号不是资料库登记编号。
 
-ResearchState.defer_user_question由run调用方设置，默认False；True时网页资料不足返回insufficient及报告、不创建等待问题；模型处理失败仍为interrupted。该字段保存在当前图检查点，不是HTTP输入。
+ResearchState.defer_user_question由run调用方设置，默认False；True时网页资料不足返回insufficient及报告、不创建等待问题；聊天首轮在达到最多两个有正文要点的独立来源后提前结束，把内容汇总交给上层，后续追问再补查；明确提供网址的任务仍按指定页面队列处理。模型处理失败仍为interrupted。该字段保存在当前图检查点，不是HTTP输入。
 
 文件处理报告：materials/file_extraction.py 的 FileProcessingReport 由 FileExtractionAgent 创建并返回上层，包含阶段、固定错误代码、安全提示、是否已有要点及读取警告；校验或读取失败为 failed，模型处理未完成为 interrupted。报告不是正文，不由汇总模型当作资料使用；历史手工构造样本的 report 可为空。
 

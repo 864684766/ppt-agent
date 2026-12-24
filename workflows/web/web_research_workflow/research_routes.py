@@ -5,6 +5,12 @@ from langgraph.graph import END
 from models.web.research_contract import ResearchState
 
 
+# 聊天首轮采用“概览优先”策略。两个独立正文来源通常足以形成第一版概览，
+# 后续由用户追问时再补查，避免为了凑到默认的 5 个来源而继续消耗网络和模型调用。
+# 这不是网页读取的安全上限，max_pages 仍然负责限制最坏情况下的总读取次数。
+OVERVIEW_SOURCE_LIMIT = 2
+
+
 def _next(state: ResearchState) -> Literal["query", "review", "fetch", "finalize"]:
     """检查候选后按优先级选择下一节点；从上往下，第一个满足的条件生效。
 
@@ -51,9 +57,10 @@ def _after_fetch(state: ResearchState) -> Literal["query", "fetch", "summarize",
         # 指定网页均无可用要点时直接结束，由报告解释读取结果。
         return "finalize"
     if state["defer_user_question"]:
-        # 聊天工作流将在上层统一汇总，网页阶段按有要点的独立来源数控制收集。
+        # 聊天工作流将在上层统一汇总。首轮先收集少量独立正文来源形成概览，
+        # 不再为了达到较大的 target_count 强制继续搜索。后续追问由上层重新规划。
         source_ids = {item["candidate_id"] for item in state["page_extractions"] if item["points"]}
-        if len(source_ids) >= state["target_count"]:
+        if len(source_ids) >= min(state["target_count"], OVERVIEW_SOURCE_LIMIT):
             return "finalize"
     elif state["needs_summary"]:
         # 独立网页研究仍由模型评估内容是否充分，反馈可用于下一轮搜索。

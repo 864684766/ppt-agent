@@ -64,6 +64,33 @@ async def test_size_limit_skips_edge_and_next_candidate_is_selected(caplog):
     assert _after_fetch(state) == "fetch"
 
 
+def test_chat_overview_stops_after_two_usable_sources():
+    """聊天首轮达到两个有要点来源后结束，避免为了凑默认目标继续搜索。"""
+    from workflows.web.web_research_workflow.research_routes import _after_fetch
+
+    state = {
+        "workflow_error_kind": None,
+        "provided_urls_only": False,
+        "defer_user_question": True,
+        "page_extractions": [
+            {"candidate_id": "source-1", "points": [{"point_id": "p1"}]},
+            {"candidate_id": "source-2", "points": [{"point_id": "p2"}]},
+        ],
+        "target_count": 5,
+        "read_index": 2,
+        "accepted": [
+            {"candidate_id": "source-1"},
+            {"candidate_id": "source-2"},
+            {"candidate_id": "source-3"},
+        ],
+        "max_pages": 15,
+        "attempt": 1,
+        "max_attempts": 6,
+    }
+
+    assert _after_fetch(state) == "finalize"
+
+
 @pytest.mark.asyncio
 async def test_supplied_column_selects_article_without_counting_column():
     """指定栏目只有链接时，只把模型选中的同站文章排入读取队列。"""
