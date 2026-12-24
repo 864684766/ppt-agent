@@ -28,6 +28,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [view, setView] = useState<'chat' | 'outline'>('chat')
   const [outline, setOutline] = useState<Outline | null>(null)
+  // 记录本轮实际变化的页码，避免把历史页面标为新增。
+  const [changes, setChanges] = useState({ indices: [] as number[], label: '' })
   const deletedPoints = useRef(new Set<string>())
   function editOutline(next: Outline) {
     const kept = new Set(next.slides.flatMap(slide => slide.bullets.flatMap(b => b.point_ids)))
@@ -36,6 +38,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
         for (const id of bullet.point_ids) if (!kept.has(id)) deletedPoints.current.add(id)
       }
     }
+    if (next.slides.length !== outline?.slides.length) setChanges({ indices: [], label: "" })
     setOutline(next)
   }
   const [draft, setDraft] = useState(false)
@@ -80,14 +83,14 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           else thinking[index] = { ...thinking[index], chunks: [...thinking[index].chunks, data.text as string] }
           return { ...turn, thinking }
         })
-        // 预览与正式结果均从请求前的大纲追加页面，保留已编辑内容。
-        if (kind === 'outline_draft' && data.outline) {
-          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+        // 续轮预览缺少操作目标，等正式结果到达后再合并一次。
+        if (!previousOutline && kind === 'outline_draft' && data.outline) {
+          setOutline(data.outline as Outline)
           setDraft(true)
           setNotice('')
         }
-        if (kind === 'outline_progress' && data.outline) {
-          setOutline(mergeOutline(previousOutline, data.outline as Outline, deletedPoints.current))
+        if (!previousOutline && kind === 'outline_progress' && data.outline) {
+          setOutline(data.outline as Outline)
           setDraft(true)
           setView('outline')
         }
@@ -105,7 +108,16 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
           update((turn) => ({ ...turn, result, running: false }))
           setNotice(result.notice)
           if (result.outline) {
-            setOutline(mergeOutline(previousOutline, result.outline, deletedPoints.current))
+            // 中断时的草稿可能不完整，不能用它覆盖用户已有的页面。
+            if (previousOutline && result.status !== 'completed') return
+            const plan = result.analysis?.plan ?? null
+            const merged = mergeOutline(previousOutline, result.outline, plan, deletedPoints.current)
+            setOutline(merged.outline)
+            setChanges({ indices: merged.changed, label: plan?.outline_action.startsWith('append') ? '本轮新增' : '本轮修改' })
+            if (merged.notice) {
+              setNotice(merged.notice)
+              update(turn => ({ ...turn, result: { ...result, notice: merged.notice } }))
+            }
             setDraft(Boolean(result.outline_error))
             if (result.status === 'completed') setView('outline')
           } else {
@@ -139,7 +151,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
             void run({ message: option, file, previousTaskId: questionTaskId })
           }} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.result?.outline && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
-    {view === 'outline' && outline && <OutlinePanel outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
+    {view === 'outline' && outline && <OutlinePanel changes={changes} outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}
       placeholder="说说你的想法，或者继续补充资料…" busy={busy}
       onStop={() => controller.current?.abort()} templateName={selected?.file_name} />

@@ -263,3 +263,8 @@ RequestAnalysis.clarification 默认空字符串表示无需追问。来源未�
 fetch_webpage 的 text 为 Trafilatura 提取的网页正文或 PDF 文字/OCR结果，空HTML正文页仍可返回 links。PDF不提供页面链接与页码，部分页无文字仅记日志。
 
 Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，默认 https://api.tavily.com/search）及 TAVILY_API_KEY；候选仅含编号、标题、网址、摘要。
+
+
+### 追问与大纲页面操作
+
+对话续轮 analysis.plan.outline_action 为字符串，默认 append 新增一页，append_many 按明确要求新增多页，extend 补充指定页，replace 改写指定页。target_title 是修改时唯一匹配的旧内容页标题，新增时为 null。需求分析模型提出操作，来源另由 source_mode 决定。首稿按内容分页。result.outline 交付本轮页面，前端保留原稿，按操作合并。prior_outline 在下轮从同主题检查点重建，不包含浏览器手工修改。

@@ -29,3 +29,8 @@
 `materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序、JSON结构及格式恢复规则。技能匹配按 materials/outline_skill_choice.md 返回单个 skill_id，不追加完整 Schema。无需澄清时可省略 clarification，单来源顺序由程序补全；聊天运行时先尝试匹配技能，再按需使用该提示词。
 
 `materials/outline_skill_choice.md` 定义技能选择规则；技能目录和输出 Schema 由代码附加。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
+
+
+### 追问与大纲页面操作
+
+对话续轮 analysis.plan.outline_action 为字符串，默认 append 新增一页，append_many 按明确要求新增多页，extend 补充指定页，replace 改写指定页。target_title 是修改时唯一匹配的旧内容页标题，新增时为 null。需求分析模型提出操作，来源另由 source_mode 决定。首稿按内容分页。result.outline 交付本轮页面，前端保留原稿，按操作合并。prior_outline 在下轮从同主题检查点重建，不包含浏览器手工修改。

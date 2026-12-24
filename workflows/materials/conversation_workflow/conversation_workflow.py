@@ -24,6 +24,7 @@ from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
+from domain.materials.outline_revision import apply_page_scope, outline_snapshot, outline_instruction
 from domain.materials.material_outline_draft import draft_from_material_points
 from domain.presentations.visual_data import visual_kind
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
@@ -227,7 +228,7 @@ class ConversationWorkflow:
         # 重新读取同一页时保留最新来源信息。
         pages.update({page["candidate_id"]: page for page in (previous.get("web") or {}).get("pages", [])})
         return {"prior_inputs": previous.get("summary_inputs") or previous.get("prior_inputs", []),
-                "prior_outline": previous.get("outline") or previous.get("prior_outline"),
+                "prior_outline": outline_snapshot(previous),
                 "prior_pages": list(pages.values()), "file_sources": previous.get("file_sources", {})}
 
     @staticmethod
@@ -255,7 +256,7 @@ class ConversationWorkflow:
         if state.get("last_chat_exchange"):
             parts.append(f"最近对话：\n{state['last_chat_exchange']}")
         # 保留旧页顺序，使“缩短第二页标题”等编辑要求能定位到页面。
-        if state["prior_outline"]:
+        if for_analysis and state["prior_outline"]:
             outline = state["prior_outline"]
             titles = "、".join(slide["title"] for slide in outline["slides"])
             parts.append(f"已有大纲：{outline['title']}，依次为：{titles}")
@@ -283,6 +284,15 @@ class ConversationWorkflow:
             # 只有交互问答留在聊天区。正文由后续大纲节点产出。
             return {"analysis": data, "status": "completed", "message": plan.reply, "waiting_question": None}
         selected_materials = self._select_topic_materials(state, plan)
+        # 只有唯一匹配的内容页可以修改。找不到目标时先询问，不按相似标题猜测。
+        if plan.target_title:
+            pages = (selected_materials["prior_outline"] or {}).get("slides", [])
+            targets = [page for page in pages if page["title"] == plan.target_title]
+            if len(targets) != 1 or targets[0]["role"] != "content":
+                question = {"question_id": uuid4().hex, "question": "请指定要修改的内容页标题。",
+                            "reason": "未找到唯一对应的内容页。", "options": [], "allow_free_text": True}
+                return {"analysis": data, "status": "awaiting_user", "question_kind": "clarification",
+                        "waiting_question": question, "message": "需要确认修改位置。"}
         inputs = outline_input_points(previous=selected_materials["prior_inputs"],
                                       outline=selected_materials["prior_outline"], user_message=state["user_message"],
                                       user_quotes=plan.user_quotes)
@@ -444,8 +454,12 @@ class ConversationWorkflow:
         notify_progress("summarize")
         publish_outline_preview(points)
         try:
-            summary = await self._summary.summarize(question=self._turn_question(state), points=points,
+            # 资料来源与页面操作分别决定。只交付本轮页面，旧页留给快照和前端合并。
+            request = self._turn_question(state) + "\n编排任务：" + outline_instruction(state)
+            summary = await self._summary.summarize(question=request, points=points,
                 final=True, target_count=_source_target(state), use_current=state["use_current"])
+            # 在保存、报告及交付前统一页数，避免模型自行扩写成多页。
+            summary = apply_page_scope(summary, state)
         except Exception as error:
             logger.error("event=material_summary_failed error_location=%s", safe_error_location(error))
             return self._summary_failure_result(error, points, partial_inputs)

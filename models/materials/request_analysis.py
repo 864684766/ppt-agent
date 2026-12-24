@@ -13,6 +13,9 @@ class OutlineSkillChoice(BaseModel):
 class RequestAnalysis(BaseModel):
     """资料来源和顺序建议；不是工具调用或已经执行的工作流。"""
 
+    outline_action: Literal["append", "append_many", "extend", "replace"] = Field(
+        default="append", description="append 默认新增一页，append_many 为明确要求多页，extend 为指定页补充要点，replace 为重写指定页。")
+    target_title: str | None = Field(default=None, min_length=1, description="修改时原样引用唯一的旧页标题，新增时为空。")
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
     source_mode: Literal["file", "web", "both", "existing", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、直接对话或尚不能确定。")
     topic_relation: Literal["new", "continue"] = Field(default="continue", description="new 为新主题，continue 为继续当前主题或明确点名的旧主题。")
@@ -38,6 +41,9 @@ class RequestAnalysis(BaseModel):
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
         """拒绝前后矛盾的计划；不会因此证明模型理解正确。"""
+        # 修改必须有明确的旧页目标，具体是否存在由持有大纲的工作流核对。
+        if (self.outline_action in {"append", "append_many"}) != (self.target_title is None):
+            raise ValueError("仅修改已有页时需要指定原页标题。")
         if (self.source_mode == "chat") != (self.reply is not None):
             # chat 必须携带回复，其他模式由工作流继续处理。两项不一致时拒绝该计划。
             raise ValueError("直接回复与对话模式必须同时提供。")
