@@ -92,3 +92,10 @@ HTTP 网页读取失败时，FallbackWebpageReader调用BrowserWebpageReader；�
 ## 网页搜索供应商（2026-11-27）
 
 Tavily 位于 web/tavily，实现 WebSearchClient。Tavily使用现有httpx访问官方search接口，basic搜索，不请求answer或raw_content；密钥仅由外层注入并置于请求头。返回的content仅作为候选摘要，正文仍由网页读取器获取。
+
+
+### 技能按需执行
+
+skills/local_skill_resource_reader.py 校验技能入口及资源位置，只读 references 和 templates 内的受限文本。
+skills/local_skill_executor.py 从已审核快照运行本地计算，独立新建报告。登记规则见 domain/skills/skill_operations.py。
+授权由 workflows/materials/conversation_workflow/skill_steps.py 处理。运行边界和调试步骤见 [接口说明](../docs/调试/接口调试说明.md#技能授权)。

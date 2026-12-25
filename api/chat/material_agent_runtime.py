@@ -25,6 +25,11 @@ from integrations.web.webpage_http_client import create_webpage_http_client
 from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
+from agents.materials.skill_planner import SkillPlanner
+from integrations.skills.local_skill_resource_reader import LocalSkillResourceReader
+from integrations.skills.local_skill_executor import LocalSkillExecutor
+from tools.skills.read_skill_resource_tool import create_read_skill_resource_tool
+from workflows.materials.conversation_workflow.skill_steps import SkillSteps
 from tools.skills.read_skill_tool import create_read_skill_tool
 from workflows.web.web_research_workflow.web_research_workflow import WebResearchWorkflow
 
@@ -164,6 +169,12 @@ class MaterialAgentRuntime:
             web_workflow=web_research_workflow,
             file_workflow=file_workflow,
             summary_agent=summary_agent,
+            # 执行器仅交给授权流程。模型只提出结构化计划，不能选解释器或文件系统根目录。
+            skill_steps=SkillSteps(
+                planner=SkillPlanner(model, (PROJECT_ROOT / "prompts/materials/skill_plan.md").read_text(encoding="utf-8")),
+                reader=create_read_skill_resource_tool(reader=LocalSkillResourceReader(directory=PROJECT_ROOT / "skills")),
+                executor=LocalSkillExecutor(PROJECT_ROOT / "skills"),
+            ),
             read_skill=create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills")),
             target_count=settings.research_target_source_count,
         )

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ChatRequest(BaseModel):
@@ -10,10 +10,19 @@ class ChatRequest(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=10000, description="用户问题，1–10000字符；用于需求分析和资料整理。")
+    permission_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$",
+        description="仅技能授权按钮提交当前问题编号，同时传原任务编号和选项文字。")
     previous_task_id: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{32}$",
         description="上一轮 SSE result 的任务编号。提供时在当前服务进程内复用上一轮资料，生成新一轮任务。",
     )
+
+    @model_validator(mode="after")
+    def check_permission_task(self) -> "ChatRequest":
+        """授权只能回复原任务。缺失任务编号时在 HTTP 解析阶段拒绝，不进入模型。"""
+        if self.permission_id and not self.previous_task_id:
+            raise ValueError("授权需要原任务编号。")
+        return self
 
 
 class ChatAttachmentInput(BaseModel):

@@ -30,9 +30,11 @@ export async function listTemplates(signal: AbortSignal): Promise<Template[]> {
 }
 
 /** 增量解码 SSE 帧，支持跨网络分片的 UTF-8 字符、CRLF 和心跳注释。 */
-export async function streamChat(input: { message: string; file: File | null; previousTaskId: string | null }, signal: AbortSignal, onEvent: (event: StreamEvent) => void) {
+export async function streamChat(input: { message: string; file: File | null; previousTaskId: string | null; permissionId?: string }, signal: AbortSignal, onEvent: (event: StreamEvent) => void) {
   const form = new FormData()
   form.set('message', input.message)
+  // 只有授权卡片会携带问题编号。直接发送相同文字仍是普通聊天。
+  if (input.permissionId) form.set('permission_id', input.permissionId)
   if (input.file) form.set('file', input.file)
   if (input.previousTaskId) form.set('previous_task_id', input.previousTaskId)
   const response = await fetch(`${base}/chat/stream`, { method: 'POST', body: form, signal, headers: { Accept: 'text/event-stream' } })

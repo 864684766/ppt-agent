@@ -27,6 +27,7 @@ CHAT_REQUEST_BODY = {"requestBody": {"required": True, "content": {
         "type": "object", "required": ["message"], "additionalProperties": False,
         "properties": {
             "message": ChatRequest.model_json_schema()["properties"]["message"],
+            "permission_id": ChatRequest.model_json_schema()["properties"]["permission_id"],
             "previous_task_id": ChatRequest.model_json_schema()["properties"]["previous_task_id"],
             "file": {"type": "string", "format": "binary", "description": "可选单个参考文件；需求分析选择文件时解析和提炼。"},
         },

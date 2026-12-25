@@ -2,6 +2,7 @@
 
 from typing import Any, TypedDict
 
+from models.skills.skill_plan import SkillSession
 from models.web.research_report import ResearchReport
 
 
@@ -39,7 +40,10 @@ class MaterialCollectionState(TypedDict):
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。
     allow_web: bool | None  # False明确禁止联网；None由需求分析判断。
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
-    question_kind: str | None  # clarification为需求澄清；materials为资料不足询问。
+    question_kind: str | None  # clarification 澄清、materials 资料不足、skill_permission 技能授权。
+    skill_session: SkillSession | None  # 本轮待执行计划，未规划或处理完成时为空。
+    skill_grants: list[str]  # 当前会话沿 previous_task_id 继承的精确授权范围。
+    skill_report: str | None  # 本轮已保存的报告相对路径，未写入时为空。
     use_current: bool  # 用户已明确选择现有资料时为True；允许在资料不足时形成大纲。
     file_name: str | None  # 可选附件文件名；没有附件时为None。
     file_content: bytes | None  # 附件字节，仅内存；不写日志或对外返回。

@@ -19,3 +19,6 @@ API 层负责 HTTP 接入、传输及运行资源的组装；资料规则和模�
 对话流程由 `ConversationWorkflow` 分析意图并选择资料分支；`MaterialCollectionWorkflow` 只负责本轮附件的提炼及结果转换。两者在初始化时组装，分流和可组合来源的进一步调整尚未完成。
 
 LangSmith 追踪默认关闭。启用时在本机 `.env` 或系统环境设置 `LANGSMITH_TRACING=true`、`LANGSMITH_API_KEY` 和已注册的 `LANGSMITH_AGENT_ID`，按工作区配置区域地址和环境。HTTP 请求内启用追踪，客户端隐藏输入输出；运行名称、元数据和异常可能仍包含运行信息，需在实际环境核查。关闭服务时尝试刷新追踪；token 数依赖模型供应商返回，真实平台显示尚未验证。
+
+
+技能授权复用 POST /ppt-agent/v1/chat/stream，提交原 previous_task_id、当前 permission_id 与 message 选项。恢复原任务，不创建新任务。见[技能授权](../docs/调试/接口调试说明.md#技能授权)。

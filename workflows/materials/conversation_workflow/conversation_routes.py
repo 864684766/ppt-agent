@@ -61,6 +61,11 @@ def _route_after_skill(state: MaterialCollectionState) -> str:
 
     state 是当前图状态，字段来自前面已完成的节点。返回值由调用方用于路由或合并到状态，不修改输入。
     """
+    if state["status"] == "awaiting_user":
+        return "ask"
+    if state["status"] == "running" and state.get("skill_session"):
+        # 每完成一项操作写一次检查点，下一步仍须独立核对授权。
+        return "skill"
     # 技能读取或处理失败时保留中断状态，不继续生成结果。
     if state["status"] == "interrupted":
         return END
@@ -94,6 +99,8 @@ def _route_answer(state: MaterialCollectionState) -> str:
     """
     # running 表示用户选择继续：使用现有资料则汇总，否则用补充内容重新分析。
     if state["status"] == "running":
+        if state.get("skill_session"):
+            return "skill"
         return "summarize" if state["use_current"] else "analyze"
     # 等待外部补充资料或用户结束任务时，本轮图不再执行其他节点。
     return END

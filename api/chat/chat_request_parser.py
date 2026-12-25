@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 async def get_chat_submission(request: Request) -> ChatSubmission:
     """将两种HTTP请求转换成内部输入，上传句柄在退出表单时关闭。
 
-    JSON接受message和可选previous_task_id；multipart再允许可选file。文件字节
+    JSON接受message、可选previous_task_id和授权问题permission_id，非授权表单可附file。文件字节
     拷贝到本请求后关闭表单句柄，不在API层缓存供以后查询。
     """
     try:
@@ -61,15 +61,18 @@ async def _parse_multipart(request: Request) -> ChatSubmission:
     async with open_chat_form(request, max_file_bytes=settings.upload_max_file_bytes) as form:
         items = form.multi_items()
         names = [name for name, _ in items]
-        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id"}:
-            raise FileUploadError("invalid_fields", "仅接受message、file和previous_task_id，每个字段最多出现一次。")
+        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id", "permission_id"}:
+            raise FileUploadError("invalid_fields", "仅接受message、file、previous_task_id和permission_id，每个字段最多出现一次。")
         try:
             parameters = ChatRequest.model_validate({
                 "message": form["message"],
+                "permission_id": form.get("permission_id"),
                 "previous_task_id": form.get("previous_task_id"),
             })
         except ValidationError:
             raise FileUploadError("invalid_message", "请检查message和上一轮的previous_task_id。") from None
+        if parameters.permission_id and "file" in form:
+            raise FileUploadError("invalid_fields", "授权时不能同时上传附件。")
         if "file" not in form:
             return ChatSubmission(**parameters.model_dump())
         attachment = await read_form_attachment(form["file"], max_file_bytes=settings.upload_max_file_bytes)

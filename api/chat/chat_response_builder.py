@@ -14,15 +14,20 @@ def build_chat_response(*, submission: ChatSubmission, task_id: str, result: Mat
                                  url=page["final_url"], truncated=page["truncated"])
                for page in pages.values()]
     file = result.get("file") or {}
+    # 前端按宿主给出的类型展示权限卡片，不能根据模型生成的选项文字判断。
+    question = result.get("waiting_question")
+    if question:
+        question = {**question, "is_skill_permission": result.get("question_kind") == "skill_permission"}
     # 图状态使用可序列化字典；在HTTP边界统一校验嵌套对象、状态及枚举。
     return ChatReadResponse.model_validate({
         "task_id": task_id, "previous_task_id": submission.previous_task_id,
         "message": submission.message,
-        "status": result["status"], "notice": result["message"], "analysis": result.get("analysis"),
+        "status": result["status"], "notice": result["message"] + (
+            f" 计算报告已保存到 {result['skill_report']}" if result.get("skill_report") else ""), "analysis": result.get("analysis"),
         "summary": result.get("summary"), "outline": result.get("outline"), "outline_error": result.get("outline_error"),
         "summary_inputs": result.get("summary_inputs") or result.get("prior_inputs", []), "sources": sources,
         "file_sources": result.get("file_sources", {}),
-        "report": result.get("report"), "waiting_question": result.get("waiting_question"),
+        "report": result.get("report"), "waiting_question": question,
         "attachment_analyzed": file.get("status") == "completed",
         "attachment_file_name": submission.attachment.file_name if submission.attachment else None,
     })

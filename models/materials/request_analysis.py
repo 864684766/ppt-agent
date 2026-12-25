@@ -16,6 +16,7 @@ class RequestAnalysis(BaseModel):
     outline_action: Literal["append", "append_many", "extend", "replace"] = Field(
         default="append", description="append 默认新增一页，append_many 为明确要求多页，extend 为指定页补充要点，replace 为重写指定页。")
     target_title: str | None = Field(default=None, min_length=1, description="修改时原样引用唯一的旧页标题，新增时为空。")
+    needs_calculation: bool = Field(default=False, description="本轮是否需要按用户数据调用领域技能进行具体计算。")
     skill_id: str | None = Field(default=None, min_length=1, description="技能计划使用的本次目录编号，其他来源为空。")
     source_mode: Literal["file", "web", "both", "existing", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、直接对话或尚不能确定。")
     topic_relation: Literal["new", "continue"] = Field(default="continue", description="new 为新主题，continue 为继续当前主题或明确点名的旧主题。")

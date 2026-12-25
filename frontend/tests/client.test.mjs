@@ -26,3 +26,24 @@ test('模板空页仍继续读取后续页', async () => {
   try { assert.equal((await listTemplates(new AbortController().signal))[0].object_key, 'a.pptx') }
   finally { globalThis.fetch = original }
 })
+
+
+test('只有授权卡片提交问题编号，键入相同文字仍然是普通聊天', async () => {
+  const original = globalThis.fetch
+  const forms = []
+  // 不连接后端，只检查浏览器实际交给 fetch 的表单字段。
+  globalThis.fetch = async (_address, options) => {
+    forms.push(options.body)
+    return new Response('event: result\ndata: {"task_id":"demo"}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    const input = { message: '允许一次', previousTaskId: 'demo', file: null }
+    await streamChat(input, new AbortController().signal, () => {})
+    await streamChat({ ...input, permissionId: 'card' }, new AbortController().signal, () => {})
+    assert.equal(forms[0].has('permission_id'), false)
+    assert.equal(forms[1].get('permission_id'), 'card')
+    assert.equal(forms[1].get('previous_task_id'), 'demo')
+  } finally {
+    globalThis.fetch = original
+  }
+})

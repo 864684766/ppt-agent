@@ -66,7 +66,9 @@ class RequestAnalysisAgent:
             uses_external_sources = result.source_mode in {"web", "file", "both"}
             needs_skill_draft = (result.source_mode == "existing" and result.topic_relation == "new"
                                  and not result.user_quotes)
-            if not result.clarification and (uses_external_sources or needs_skill_draft):
+            # 续轮即使已有大纲，只要用户给出新数据要求计算，也需要重新匹配技能。
+            calculate = result.needs_calculation and result.source_mode == "existing"
+            if not result.clarification and (uses_external_sources or needs_skill_draft or calculate):
                 # 新主题也可借助领域技能起草，续编已有资料时直接汇总。
                 # 来源和主题已确定后才查目录，普通问答和追问可省去一次模型调用。
                 result.skill_id = await self._match_outline_skill(message=message, topic=result.topic)

@@ -1,0 +1,58 @@
+"""技能附属资源读取能力的离线验证。"""
+
+import asyncio
+import json
+from pathlib import Path
+
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+import pytest
+
+from domain.skills.skill_resource_reader_contract import SkillResourceReadError
+from integrations.skills.local_skill_resource_reader import LocalSkillResourceReader
+from tools.skills.read_skill_resource_tool import create_read_skill_resource_tool
+
+
+def _make_skill(root: Path) -> None:
+    """创建最小技能目录，测试不依赖项目真实技能内容。"""
+    skill = root / "demo-skill"
+    (skill / "references").mkdir(parents=True)
+    (skill / "references" / "FORMULAS.md").write_text("BMI = weight / height", encoding="utf-8")
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n", encoding="utf-8")
+    (skill / "private.json").write_text("secret", encoding="utf-8")
+
+
+def test_reads_relative_text_resource(tmp_path: Path) -> None:
+    """正常相对路径应返回正文，不暴露本机路径。"""
+    _make_skill(tmp_path)
+    reader = LocalSkillResourceReader(directory=tmp_path)
+
+    assert reader.read(skill_id="demo-skill", resource_path="references/FORMULAS.md") == "BMI = weight / height"
+
+
+@pytest.mark.parametrize("resource_path", ["../private.json", "/private.md", "references\\FORMULAS.md", "private.json", "C:/abc.md", "references/../abc.md", "scripts/demo.txt"])
+def test_rejects_unsafe_or_non_text_resource(tmp_path: Path, resource_path: str) -> None:
+    """越界路径、绝对路径、Windows分隔符和非文本文件都必须拒绝。"""
+    _make_skill(tmp_path)
+    reader = LocalSkillResourceReader(directory=tmp_path)
+
+    with pytest.raises(SkillResourceReadError):
+        reader.read(skill_id="demo-skill", resource_path=resource_path)
+
+
+def test_tool_exposes_only_expected_schema(tmp_path: Path) -> None:
+    """工具契约应包含技能编号和资源相对路径，且不能要求模型传本机根目录。"""
+    _make_skill(tmp_path)
+    tool = create_read_skill_resource_tool(reader=LocalSkillResourceReader(directory=tmp_path))
+    definition = json.dumps(convert_to_openai_tool(tool), ensure_ascii=False)
+    print(definition)
+    schema = json.loads(definition)["function"]["parameters"]
+    arguments = {"skill_id": "demo-skill", "resource_path": "references/FORMULAS.md"}
+    output = asyncio.run(tool.ainvoke(arguments))
+    print(arguments, output)
+    assert output == {**arguments, "content": "BMI = weight / height"}
+    assert all(field["description"] for field in schema["properties"].values())
+
+    assert set(schema["properties"]) == {"skill_id", "resource_path"}
+    assert "directory" not in str(schema)
+

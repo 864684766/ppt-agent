@@ -31,7 +31,8 @@ _MESSAGES = {
 
 async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIterator[str]:
     """消费一次研究任务并输出完整SSE帧；断连时取消任务并等待资源退出。"""
-    task_id = uuid4().hex
+    # 权限按钮恢复原任务，普通消息始终开启新任务。任何自由输入都不能代替按钮授权。
+    task_id = submission.previous_task_id if submission.permission_id and submission.previous_task_id else uuid4().hex
     queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
     def progress(stage: str) -> None:
@@ -61,10 +62,19 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                 callbacks = [ReasoningStreamHandler(lambda run_id, text: queue.put_nowait(
                     ("thinking", {"task_id": task_id, "run_id": run_id, "text": text})))]
             attachment = submission.attachment
-            result = await workflow.run(thread_id=task_id, question=submission.message,
-                file_name=attachment.file_name if attachment else None,
-                file_content=attachment.content if attachment else None, callbacks=callbacks,
-                previous_task_id=submission.previous_task_id)
+            if submission.permission_id:
+                try:
+                    result = await workflow.answer(thread_id=task_id, question_id=submission.permission_id,
+                                                   answer=submission.message, permission_only=True)
+                except ValueError:
+                    await queue.put(("error", {"task_id": task_id, "code": "invalid_permission",
+                                               "message": "授权已失效或选项不匹配，请检查最新卡片。"}))
+                    return
+            else:
+                result = await workflow.run(thread_id=task_id, question=submission.message,
+                    file_name=attachment.file_name if attachment else None,
+                    file_content=attachment.content if attachment else None, callbacks=callbacks,
+                    previous_task_id=submission.previous_task_id)
             response = build_chat_response(submission=submission, task_id=task_id, result=result)
             await queue.put(("result", response.model_dump(mode="json")))
         except PreviousMaterialTaskNotFound:

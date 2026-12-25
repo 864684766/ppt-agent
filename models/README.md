@@ -260,6 +260,13 @@ RequestAnalysis.topic 是本轮主题名。TopicMaterials 由对话图创建，�
 
 RequestAnalysis.clarification 默认空字符串表示无需追问。来源未确定时必须填写具体问题。
 
+## 技能附属资源工具
+
+`models/skills/read_skill_resource_contract.py` 定义 `ReadSkillResourceInput` 和
+`ReadSkillResourceOutput`。输入只包含已发现的 `skill_id` 与技能目录内相对的
+`resource_path`，当前只允许 `.md`、`.txt` 文本资源；输出包含技能编号、相对路径和正文，
+不暴露本机绝对路径。该工具只读取参考资料，不代表执行其中的脚本。
+
 fetch_webpage 的 text 为 Trafilatura 提取的网页正文或 PDF 文字/OCR结果，空HTML正文页仍可返回 links。PDF不提供页面链接与页码，部分页无文字仅记日志。
 
 Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，默认 https://api.tavily.com/search）及 TAVILY_API_KEY；候选仅含编号、标题、网址、摘要。
@@ -268,3 +275,11 @@ Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，
 ### 追问与大纲页面操作
 
 对话续轮 analysis.plan.outline_action 为字符串，默认 append 新增一页，append_many 按明确要求新增多页，extend 补充指定页，replace 改写指定页。target_title 是修改时唯一匹配的旧内容页标题，新增时为 null。需求分析模型提出操作，来源另由 source_mode 决定。首稿按内容分页。result.outline 交付本轮页面，前端保留原稿，按操作合并。prior_outline 在下轮从同主题检查点重建，不包含浏览器手工修改。
+
+
+### 技能授权
+
+SkillPlanner 输出 skills/skill_plan.py 中的 SkillPlan 和 SkillCall，由工作流校验并保存为内部 SkillSession。
+materials/request_analysis.py 的 needs_calculation 标记具体计算意图，便于续轮再次选技能。
+materials/material_collection_state.py 保存 skill_session、skill_grants 与 skill_report。
+chat/chat_request.py 的 permission_id 供前端回复当前技能问题。ChatQuestion.is_skill_permission 由后端判定卡片类型。API 通过 waiting_question 和 notice 公开授权信息，不返回授权表和脚本的原始输出字段。
