@@ -1,4 +1,5 @@
 import type { StreamEvent, Template } from './contracts'
+import { readSkillPermissions } from '../lib/skillPermissions.ts'
 
 /** 使用 Vite 代理访问同源 API，生产部署需将同一路径代理到后端。 */
 const base = '/ppt-agent/v1'
@@ -33,6 +34,9 @@ export async function listTemplates(signal: AbortSignal): Promise<Template[]> {
 export async function streamChat(input: { message: string; file: File | null; previousTaskId: string | null; permissionId?: string }, signal: AbortSignal, onEvent: (event: StreamEvent) => void) {
   const form = new FormData()
   form.set('message', input.message)
+  // 每次请求读取浏览器当前设置；后端不会继承上一轮的权限快照。
+  const permissions = readSkillPermissions()
+  form.set('skill_permissions', JSON.stringify({ full_access: permissions.fullAccess, scopes: permissions.scopes }))
   // 只有授权卡片会携带问题编号。直接发送相同文字仍是普通聊天。
   if (input.permissionId) form.set('permission_id', input.permissionId)
   if (input.file) form.set('file', input.file)

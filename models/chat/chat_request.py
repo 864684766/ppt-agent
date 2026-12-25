@@ -3,6 +3,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from models.skills.skill_permissions import SkillPermissions
 
 
 class ChatRequest(BaseModel):
@@ -10,6 +11,8 @@ class ChatRequest(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=10000, description="用户问题，1–10000字符；用于需求分析和资料整理。")
+    skill_permissions: SkillPermissions = Field(default_factory=SkillPermissions,
+        description="浏览器本次提交的技能权限快照，未提供时所有技能操作均询问。")
     permission_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$",
         description="仅技能授权按钮提交当前问题编号，同时传原任务编号和选项文字。")
     previous_task_id: str | None = Field(

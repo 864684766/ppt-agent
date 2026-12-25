@@ -43,8 +43,8 @@ async def _parse_json(request: Request) -> ChatSubmission:
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > 64 * 1024:
-            raise FileUploadError("file_too_large", "JSON消息请求超过64 KiB，请勿把文件正文或base64塞入消息。")
+        if len(body) > 192 * 1024:
+            raise FileUploadError("file_too_large", "JSON消息请求超过192 KiB，请勿把文件正文或base64塞入消息。")
     try:
         parameters = ChatRequest.model_validate(json.loads(body))
     except (ValueError, UnicodeError, ValidationError):
@@ -61,15 +61,21 @@ async def _parse_multipart(request: Request) -> ChatSubmission:
     async with open_chat_form(request, max_file_bytes=settings.upload_max_file_bytes) as form:
         items = form.multi_items()
         names = [name for name, _ in items]
-        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id", "permission_id"}:
-            raise FileUploadError("invalid_fields", "仅接受message、file、previous_task_id和permission_id，每个字段最多出现一次。")
+        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id", "permission_id", "skill_permissions"}:
+            raise FileUploadError("invalid_fields", "请求含不支持或重复的表单字段。")
         try:
+            # multipart 的对象字段以 JSON 文本传输，再交给同一 ChatRequest 校验。
+            permission_json = form.get("skill_permissions")
+            permissions = json.loads(permission_json) if isinstance(permission_json, str) else None
+            if permission_json is not None and permissions is None:
+                raise ValueError("技能权限必须是对象。")
             parameters = ChatRequest.model_validate({
                 "message": form["message"],
                 "permission_id": form.get("permission_id"),
                 "previous_task_id": form.get("previous_task_id"),
+                **({"skill_permissions": permissions} if permission_json is not None else {}),
             })
-        except ValidationError:
+        except (ValidationError, ValueError):
             raise FileUploadError("invalid_message", "请检查message和上一轮的previous_task_id。") from None
         if parameters.permission_id and "file" in form:
             raise FileUploadError("invalid_fields", "授权时不能同时上传附件。")

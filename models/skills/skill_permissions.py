@@ -1,0 +1,17 @@
+"""单次聊天请求携带的技能权限快照。"""
+
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class SkillPermissions(BaseModel):
+    """来源于当前客户端；未提交时默认逐项询问，不代表已认证的用户权限。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    full_access: bool = Field(default=False, description="本次请求是否自动允许已接入的全部技能操作，默认false。")
+    scopes: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(
+        default_factory=list, max_length=100,
+        description="本次请求允许的精确范围标识，最多100项；为空时逐项询问。",
+    )

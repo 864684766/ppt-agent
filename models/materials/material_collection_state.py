@@ -42,7 +42,7 @@ class MaterialCollectionState(TypedDict):
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
     question_kind: str | None  # clarification 澄清、materials 资料不足、skill_permission 技能授权。
     skill_session: SkillSession | None  # 本轮待执行计划，未规划或处理完成时为空。
-    skill_grants: list[str]  # 当前会话沿 previous_task_id 继承的精确授权范围。
+    skill_permissions: dict[str, Any]  # 当前请求提交的权限快照，恢复时替换，不从上一轮继承。
     skill_report: str | None  # 本轮已保存的报告相对路径，未写入时为空。
     use_current: bool  # 用户已明确选择现有资料时为True；允许在资料不足时形成大纲。
     file_name: str | None  # 可选附件文件名；没有附件时为None。

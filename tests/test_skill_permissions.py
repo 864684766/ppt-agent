@@ -10,6 +10,7 @@ from models.materials.request_analysis import RequestAnalysis, RequestAnalysisRe
 from models.skills.skill_plan import SkillCall, SkillPlan
 from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
 from workflows.materials.conversation_workflow.skill_steps import SkillSteps
+from workflows.materials.conversation_workflow.skill_steps import _permission
 
 
 def build_graph(plan: SkillPlan):
@@ -48,7 +49,7 @@ async def test_separate_permissions():
                                    answer="允许一次", permission_only=True)
         with pytest.raises(ValueError):
             await graph.answer(thread_id="demo", question_id=question["question_id"], answer="允许一次")
-    assert state["status"] == "completed" and not state["skill_grants"]
+    assert state["status"] == "completed"
     executor.execute.assert_awaited_once_with(CALCULATOR, call)
     executor.save.assert_called_once()
     instructions = summary.prepare_skill_outline.await_args.args[1]
@@ -57,18 +58,20 @@ async def test_separate_permissions():
 
 @pytest.mark.asyncio
 async def test_scope_and_denial():
-    """同一操作继承授权，其他操作与新会话单独询问。拒绝后不继续执行。"""
+    """后端每次只消费当前许可，长期授权由浏览器负责匹配和回复。"""
     call = SkillCall(operation="bmi", arguments=["70", "175"])
     graph, executor, _ = build_graph(SkillPlan(calls=[call, call, SkillCall(operation="1rm", arguments=["20", "3"])]))
     state = await graph.run(thread_id="first", question="计算")
     state = await graph.answer(thread_id="first", question_id=state["waiting_question"]["question_id"], answer="始终允许")
+    assert executor.execute.await_count == 1 and "bmi" in state["waiting_question"]["question"]
+    state = await graph.answer(thread_id="first", question_id=state["waiting_question"]["question_id"], answer="允许一次")
     assert executor.execute.await_count == 2 and "1rm" in state["waiting_question"]["question"]
     await graph.answer(thread_id="first", question_id=state["waiting_question"]["question_id"], answer="不允许")
     assert executor.execute.await_count == 2
     follow = await graph.run(thread_id="second", question="再算", previous_task_id="first")
-    assert "1rm" in follow["waiting_question"]["question"] and executor.execute.await_count == 4
+    assert "bmi" in follow["waiting_question"]["question"] and executor.execute.await_count == 2
     fresh = await graph.run(thread_id="fresh", question="计算")
-    assert "bmi" in fresh["waiting_question"]["question"] and executor.execute.await_count == 4
+    assert "bmi" in fresh["waiting_question"]["question"] and executor.execute.await_count == 2
 
 
 @pytest.mark.parametrize("skill,operation,args", [("other", "bmi", ["70", "175"]),
@@ -99,6 +102,7 @@ async def test_permission_sse():
 
     waiting = await submit("计算 BMI")
     assert waiting["waiting_question"]["is_skill_permission"] is True
+    assert waiting["waiting_question"]["permission_scope"].endswith(":bmi")
     task = waiting["task_id"]
     fields = {"previous_task_id": task, "permission_id": waiting["waiting_question"]["question_id"]}
     assert (await submit("随便", **fields))["code"] == "invalid_permission"
@@ -147,4 +151,67 @@ async def test_once_is_not_a_grant():
     second = await graph.answer(thread_id="once", question_id=first["waiting_question"]["question_id"], answer="允许一次")
     assert second["waiting_question"]["question_id"] != first["waiting_question"]["question_id"]
     await graph.answer(thread_id="once", question_id=second["waiting_question"]["question_id"], answer="不允许")
+    executor.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_request_permissions_avoid_interrupt_and_do_not_leak_to_next_turn():
+    """本次允许 BMI 后直接完成两个计算，新一轮不传权限仍须询问。"""
+    call = SkillCall(operation="bmi", arguments=["70", "175"])
+    plan = SkillPlan(calls=[call, call])
+    graph, executor, _ = build_graph(plan)
+    scope, _ = _permission(CALCULATOR, plan)
+    result = await graph.run(thread_id="allowed", question="计算",
+                             skill_permissions={"full_access": False, "scopes": [scope]})
+    assert result["status"] == "completed" and executor.execute.await_count == 2
+    follow = await graph.run(thread_id="cleared", previous_task_id="allowed", question="再算")
+    assert follow["status"] == "awaiting_user" and executor.execute.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_resume_uses_updated_permissions():
+    """授权恢复时使用新快照，同类后续操作可继续，其他类型仍询问。"""
+    call = SkillCall(operation="bmi", arguments=["70", "175"])
+    plan = SkillPlan(calls=[call, call], save_report=True)
+    graph, executor, _ = build_graph(plan)
+    scope, _ = _permission(CALCULATOR, plan)
+    waiting = await graph.run(thread_id="resume", question="计算并保存")
+    resumed = await graph.answer(thread_id="resume", question_id=waiting["waiting_question"]["question_id"],
+                                 answer="允许一次", skill_permissions={"full_access": False, "scopes": [scope]})
+    assert executor.execute.await_count == 2
+    assert resumed["status"] == "awaiting_user" and "新建" in resumed["waiting_question"]["question"]
+    executor.save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_full_access_and_revocation_on_resume():
+    """完全访问允许已登记的步骤；暂停期间撤销后，恢复后的其他步骤必须重新询问。"""
+    call = SkillCall(operation="bmi", arguments=["70", "175"])
+    plan = SkillPlan(resources=["references/FORMULAS.md"], calls=[call], save_report=True)
+    graph, executor, _ = build_graph(plan)
+    result = await graph.run(thread_id="full", question="计算", skill_permissions={"full_access": True, "scopes": []})
+    assert result["status"] == "completed" and executor.execute.await_count == 1
+    executor.save.assert_called_once()
+    waiting = await graph.run(thread_id="revoked", question="计算")
+    resumed = await graph.answer(thread_id="revoked", question_id=waiting["waiting_question"]["question_id"],
+                                 answer="允许一次", skill_permissions={"full_access": False, "scopes": []})
+    assert resumed["status"] == "awaiting_user" and "运行" in resumed["waiting_question"]["question"]
+
+
+@pytest.mark.asyncio
+async def test_sse_passes_request_permissions_to_workflow():
+    """SSE 入口收到完全访问后，技能执行与结果在同一条请求中完成。"""
+    import json
+    from types import SimpleNamespace
+
+    from api.chat.chat_stream import stream_chat
+    from models.chat.chat_request import ChatSubmission
+
+    graph, executor, _ = build_graph(SkillPlan(calls=[SkillCall(operation="bmi", arguments=["70", "175"])]))
+    runtime = SimpleNamespace(show_thinking=False, get_conversation_workflow=AsyncMock(return_value=graph))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(material_agent_runtime=runtime)))
+    submission = ChatSubmission(message="计算 BMI", skill_permissions={"full_access": True, "scopes": []})
+    frames = [frame async for frame in stream_chat(request, submission)]
+    final = json.loads(frames[-1].split("data:", 1)[1])
+    assert final["status"] == "completed" and final["waiting_question"] is None
     executor.execute.assert_awaited_once()

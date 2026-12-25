@@ -65,7 +65,8 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
             if submission.permission_id:
                 try:
                     result = await workflow.answer(thread_id=task_id, question_id=submission.permission_id,
-                                                   answer=submission.message, permission_only=True)
+                                                   answer=submission.message, permission_only=True,
+                                                   skill_permissions=submission.skill_permissions.model_dump())
                 except ValueError:
                     await queue.put(("error", {"task_id": task_id, "code": "invalid_permission",
                                                "message": "授权已失效或选项不匹配，请检查最新卡片。"}))
@@ -74,7 +75,8 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                 result = await workflow.run(thread_id=task_id, question=submission.message,
                     file_name=attachment.file_name if attachment else None,
                     file_content=attachment.content if attachment else None, callbacks=callbacks,
-                    previous_task_id=submission.previous_task_id)
+                    previous_task_id=submission.previous_task_id,
+                    skill_permissions=submission.skill_permissions.model_dump())
             response = build_chat_response(submission=submission, task_id=task_id, result=result)
             await queue.put(("result", response.model_dump(mode="json")))
         except PreviousMaterialTaskNotFound:

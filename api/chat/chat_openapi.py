@@ -28,6 +28,7 @@ CHAT_REQUEST_BODY = {"requestBody": {"required": True, "content": {
         "properties": {
             "message": ChatRequest.model_json_schema()["properties"]["message"],
             "permission_id": ChatRequest.model_json_schema()["properties"]["permission_id"],
+            "skill_permissions": {"type": "string", "description": "可选 JSON 文本，含 full_access 和 scopes；未提交时逐项询问。"},
             "previous_task_id": ChatRequest.model_json_schema()["properties"]["previous_task_id"],
             "file": {"type": "string", "format": "binary", "description": "可选单个参考文件；需求分析选择文件时解析和提炼。"},
         },

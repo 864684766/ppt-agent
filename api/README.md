@@ -22,3 +22,5 @@ LangSmith 追踪默认关闭。启用时在本机 `.env` 或系统环境设置 `
 
 
 技能授权复用 POST /ppt-agent/v1/chat/stream，提交原 previous_task_id、当前 permission_id 与 message 选项。恢复原任务，不创建新任务。见[技能授权](../docs/调试/接口调试说明.md#技能授权)。
+
+响应中的技能权限问题包含 permission_scope，供浏览器保存长期许可。每次请求提交 skill_permissions 快照，服务端直接匹配技能权限，不额外发起授权往返。未提供快照默认询问；手动回答仍检查问题编号。长期许可由浏览器保存，当前请求快照可能保存在内存检查点，不跨下一轮继承。

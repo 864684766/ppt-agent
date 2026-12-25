@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { FileText, Sparkles } from 'lucide-react'
 import { streamChat } from '../api/client'
+import { clearSkillPermissions, readSkillPermissions, rememberSkillPermission, saveSkillPermissions } from '../lib/skillPermissions'
 import type { ChatResult, Outline, Question, Template } from '../api/contracts'
 import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
@@ -47,6 +48,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [notice, setNotice] = useState('')
   const [previousTaskId, setPreviousTaskId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [permissions, setPermissions] = useState(readSkillPermissions)
+  const [permissionNotice, setPermissionNotice] = useState('')
   const controller = useRef<AbortController | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const nextId = useRef(0)
@@ -149,7 +152,23 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     } finally { if (controller.current === request) { controller.current = null; setBusy(false) } }
   }
 
+  function changeFullAccess(enabled: boolean) {
+    // 完全访问会自动同意后续技能操作，开启前必须展示风险并由用户确认。
+    if (enabled && !window.confirm('开启后，浏览器会自动同意所有技能权限申请，包括读取资料、运行脚本和保存文件。操作可能读取或修改数据，错误或恶意技能可能造成损失。仅在信任技能和当前设备时开启。确定继续吗？')) return
+    const next = { ...readSkillPermissions(), fullAccess: enabled }
+    if (!saveSkillPermissions(next)) { setPermissionNotice('浏览器无法保存权限设置，请检查本地存储。'); return }
+    setPermissions(next)
+    setPermissionNotice(enabled ? '完全访问已开启，技能操作将自动授权。' : '完全访问已关闭，已单独允许的操作仍会自动授权。')
+  }
+
+  function resetPermissions() {
+    if (!clearSkillPermissions()) { setPermissionNotice('浏览器无法清除权限设置。'); return }
+    setPermissions(readSkillPermissions())
+    setPermissionNotice('已清除全部技能授权，后续操作将重新询问。')
+  }
+
   return <main className="chat-panel"><header className="chat-header"><div className="breadcrumb"><span>工作空间</span><span>/</span><strong>新的演示文稿</strong></div><div className="header-right"><div className="view-switch" aria-label="工作区视图"><button type="button" className={view === 'chat' ? 'active' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button><button disabled={!outline} type="button" className={view === 'outline' ? 'active' : ''} aria-pressed={view === 'outline'} onClick={() => setView('outline')}>大纲</button></div></div></header>
+    <details className="skill-permission-settings"><summary>技能权限设置{permissions.fullAccess ? '（完全访问已开启）' : ''}</summary><p>完全访问会自动允许技能申请的读取、脚本执行和文件写入，可能造成数据泄露或修改，请仅在信任技能和设备时开启。权限保存在本浏览器。</p><label><input type="checkbox" checked={permissions.fullAccess} disabled={busy} onChange={event => changeFullAccess(event.target.checked)} /> 允许所有技能操作（完全访问）</label> <button type="button" disabled={busy} onClick={resetPermissions}>清除所有技能授权</button>{permissionNotice && <p role="status">{permissionNotice}</p>}</details>
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} awaitingUser={turn.result?.status === 'awaiting_user'} incomplete={Boolean(turn.error) || turn.result?.status === 'interrupted'} />
@@ -161,8 +180,13 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
             if (!questionTaskId || questionTaskId !== previousTaskId || busy) return
             const question = turn.result?.waiting_question
             if (question?.is_skill_permission) {
+              if (option === '始终允许' && (!question.permission_scope || !rememberSkillPermission(question.permission_scope))) {
+                window.alert('浏览器无法保存此权限，请检查本地存储或选择允许一次。')
+                return
+              }
+              setPermissions(readSkillPermissions())
               // 授权恢复的是原任务，保留草稿附件供下一次普通消息使用。
-              void run({ message: option, file: null, previousTaskId: questionTaskId, permissionId: question.question_id })
+              void run({ message: option === '始终允许' ? '允许一次' : option, file: null, previousTaskId: questionTaskId, permissionId: question.question_id })
               return
             }
             setFile(null)

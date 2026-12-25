@@ -32,6 +32,7 @@ class ChatQuestion(BaseModel):
     """等待用户决定的问题。技能授权通过原任务和问题编号恢复。"""
 
     is_skill_permission: bool = Field(default=False, description="由工作流的问题类型生成，只有技能授权卡片为真。")
+    permission_scope: str | None = Field(default=None, description="技能授权的精确范围标识，供当前浏览器匹配已保存的许可；普通问题为null。")
     question_id: str = Field(description="当前问题编号；授权回答时须与任务对应。")
     question: str = Field(description="可展示的问题。")
     reason: str = Field(description="询问原因及已知资料缺口。")

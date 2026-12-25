@@ -92,10 +92,11 @@ class ConversationWorkflow:
     async def run(self, *, thread_id: str, question: str, file_name: str | None = None,
                   file_content: bytes | None = None, allow_web: bool | None = None,
                   callbacks: list[BaseCallbackHandler] | None = None,
-                  previous_task_id: str | None = None) -> MaterialCollectionState:
+                  previous_task_id: str | None = None,
+                  skill_permissions: dict | None = None) -> MaterialCollectionState:
         """收集一轮资料。指定上一轮时，沿用提炼要点和来源并创建新检查点。
 
-        参数：thread_id：本次任务的检查点编号，用于定位同一工作流实例中的状态；question：用户本轮的需求文字；file_name：本轮上传的文件名，无附件时为 None；file_content：本轮上传的文件字节，无附件时为 None；allow_web：是否允许联网，False 表示明确禁止；callbacks：本次调用的 LangChain 回调列表；previous_task_id：需要续接的上一轮任务编号，为 None 时开始新任务。
+        参数：thread_id：本次任务的检查点编号；question：本轮需求；file_name 和 file_content：可选附件名称与字节；allow_web：False 禁止联网；callbacks：本次模型回调；previous_task_id：要续接的上一轮编号；skill_permissions：调用方本次提交的技能权限快照，None 表示逐项询问。
         """
         if not thread_id.strip() or not question.strip():
             raise ValueError("任务编号和用户问题不能为空。")
@@ -117,6 +118,8 @@ class ConversationWorkflow:
             thread_id=thread_id, question=question, user_message=user_message, file_name=file_name, file_content=file_content,
             allow_web=allow_web, previous_materials=previous,
         )
+        # 授权取自当前请求，不沿用上一轮检查点，避免用户清除设置后继续生效。
+        state["skill_permissions"] = skill_permissions or {"full_access": False, "scopes": []}
         try:
             # 复制图的返回状态，避免清理内部字段时修改图返回的原对象。
             # LangGraph 的泛型存根未保留此图的 TypedDict 输入类型。
@@ -176,8 +179,8 @@ class ConversationWorkflow:
             "file": None,
             "skill_inputs": [],
             "skill_session": None,
+            "skill_permissions": {"full_access": False, "scopes": []},
             "skill_report": None,
-            "skill_grants": previous_materials.get("skill_grants", []),
             "summary_inputs": [],
             "summary": None,
             "outline": None,
@@ -223,7 +226,7 @@ class ConversationWorkflow:
             exchange = f"用户：{previous['question'][-600:]}\n助手：{previous['message'][-1200:]}"
         elif clarification_context:
             exchange = previous.get("last_chat_exchange", "")
-        return {"skill_grants": previous.get("skill_grants", []), **clarification_context, **active_materials, "last_chat_exchange": exchange,
+        return {**clarification_context, **active_materials, "last_chat_exchange": exchange,
                 "prior_topic": active_topic, "topic_materials": topic_materials}
 
     @staticmethod
@@ -603,20 +606,22 @@ class ConversationWorkflow:
         return {"status": "cancelled", "message": "资料不足，任务已结束。", "waiting_question": None}
 
     @log_operation("workflow.ConversationWorkflow.answer")
-    async def answer(self, *, thread_id: str, question_id: str, answer: str, permission_only: bool = False) -> MaterialCollectionState:
+    async def answer(self, *, thread_id: str, question_id: str, answer: str, permission_only: bool = False,
+                     skill_permissions: dict | None = None) -> MaterialCollectionState:
         """恢复等待中的问题；补充资料后的实际处理尚未接入。
 
-        参数：thread_id：本次任务的检查点编号，用于定位同一工作流实例中的状态；question_id：等待回答的问题编号，用于匹配检查点中的问题；answer：用户对等待问题的回答。permission_only 为真时 HTTP 只能恢复技能授权卡片。
+        参数：thread_id 是待恢复任务编号；question_id 是等待回答的问题编号；answer 是用户回答；permission_only 为真时只能恢复技能授权卡片；skill_permissions 是恢复请求的当前权限快照，None 表示逐项询问。
         """
         if thread_id in self._answering:
             raise ValueError("该任务正在恢复。")
         self._answering.add(thread_id)
         try:
-            return await self._resume_question(thread_id, question_id, answer, permission_only)
+            return await self._resume_question(thread_id, question_id, answer, permission_only, skill_permissions)
         finally:
             self._answering.discard(thread_id)
 
-    async def _resume_question(self, thread_id: str, question_id: str, answer: str, permission_only: bool) -> MaterialCollectionState:
+    async def _resume_question(self, thread_id: str, question_id: str, answer: str, permission_only: bool,
+                               skill_permissions: dict | None) -> MaterialCollectionState:
         """用原任务编号找到暂停位置，核对问题编号和答案，返回恢复后的状态。过期卡片直接拒绝。"""
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         snapshot = await self._graph.aget_state(config)
@@ -630,7 +635,11 @@ class ConversationWorkflow:
             raise ValueError("选项无效。")
         if question["question_id"] != question_id:
             raise ValueError("问题编号不匹配。")
-        result = dict(await self._graph.ainvoke(Command(resume={"question_id": question_id, "answer": answer}), config=config))
+        # 恢复时同时替换快照，后续步骤以用户当前设置为准，不保留暂停前的长期许可。
+        permissions = skill_permissions or {"full_access": False, "scopes": []}
+        result = dict(await self._graph.ainvoke(Command(
+            resume={"question_id": question_id, "answer": answer}, update={"skill_permissions": permissions}
+        ), config=config))
         result.pop("__interrupt__", None)
         result["file_content"] = None
         return cast(MaterialCollectionState, result)

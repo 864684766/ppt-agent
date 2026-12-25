@@ -12,12 +12,12 @@ from domain.uploads.file_upload_errors import FileUploadError
 
 
 # multipart包含边界和字段头，不能直接把整个请求的上限等同于文件大小。
-_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+_MULTIPART_OVERHEAD_BYTES = 192 * 1024
 
 
 @asynccontextmanager
 async def open_chat_form(request: Request, *, max_file_bytes: int) -> AsyncIterator[FormData]:
-    """接收最多一个附件和三个普通字段；退出时释放上传资源。
+    """接收最多一个附件和四个普通字段；退出时释放上传资源。
 
     使用当前锁定Starlette的公开MultiPartParser接口，其parse会在BaseException
     （包含断连和取消）时关闭解析中创建的临时文件；成功后由本上下文关闭FormData。
@@ -36,7 +36,7 @@ async def open_chat_form(request: Request, *, max_file_bytes: int) -> AsyncItera
         if size < 0:
             raise FileUploadError("invalid_multipart", "Content-Length不能为负数。")
         if size > request_limit:
-            raise FileUploadError("file_too_large", "上传请求超过文件大小加64 KiB表单开销的上限。")
+            raise FileUploadError("file_too_large", "上传请求超过文件大小加192 KiB表单开销的上限。")
 
     async def bounded_stream() -> AsyncGenerator[bytes, None]:
         # 即使没有或伪造Content-Length，也按实际收到的字节累计检查。
@@ -49,7 +49,7 @@ async def open_chat_form(request: Request, *, max_file_bytes: int) -> AsyncItera
 
     parser = MultiPartParser(
         headers=request.headers, stream=bounded_stream(),
-        max_files=1, max_fields=3, max_part_size=40000,
+        max_files=1, max_fields=4, max_part_size=128 * 1024,
     )
     try:
         form = await parser.parse()

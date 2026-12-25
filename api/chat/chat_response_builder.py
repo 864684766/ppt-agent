@@ -17,7 +17,10 @@ def build_chat_response(*, submission: ChatSubmission, task_id: str, result: Mat
     # 前端按宿主给出的类型展示权限卡片，不能根据模型生成的选项文字判断。
     question = result.get("waiting_question")
     if question:
-        question = {**question, "is_skill_permission": result.get("question_kind") == "skill_permission"}
+        is_skill_permission = result.get("question_kind") == "skill_permission"
+        session = result.get("skill_session") or {}
+        question = {**question, "is_skill_permission": is_skill_permission,
+                    "permission_scope": session.get("scope") if is_skill_permission else None}
     # 图状态使用可序列化字典；在HTTP边界统一校验嵌套对象、状态及枚举。
     return ChatReadResponse.model_validate({
         "task_id": task_id, "previous_task_id": submission.previous_task_id,

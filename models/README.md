@@ -281,5 +281,5 @@ Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，
 
 SkillPlanner 输出 skills/skill_plan.py 中的 SkillPlan 和 SkillCall，由工作流校验并保存为内部 SkillSession。
 materials/request_analysis.py 的 needs_calculation 标记具体计算意图，便于续轮再次选技能。
-materials/material_collection_state.py 保存 skill_session、skill_grants 与 skill_report。
-chat/chat_request.py 的 permission_id 供前端回复当前技能问题。ChatQuestion.is_skill_permission 由后端判定卡片类型。API 通过 waiting_question 和 notice 公开授权信息，不返回授权表和脚本的原始输出字段。
+materials/material_collection_state.py 保存 skill_session、skill_report 与本次请求的 skill_permissions 快照。长期设置保存在浏览器 localStorage，请求快照保存在当前图的内存检查点，不从上一轮继承。skills/skill_permissions.py 定义 SkillPermissions 的 full_access（默认 false）和 scopes（默认空，最多100个范围）。
+chat/chat_request.py 的 permission_id 供前端回复当前技能问题。ChatQuestion.is_skill_permission 由后端判定卡片类型，permission_scope 为技能授权的精确范围，普通问题为 null。API 通过 waiting_question 和 notice 公开授权信息，不返回脚本的原始输出字段。
