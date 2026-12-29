@@ -6,6 +6,8 @@ import type { ChatResult, Outline, Question, Template } from '../api/contracts'
 import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
 import { ProcessCard } from './ProcessCard'
+import { SkillPermissionSettings } from './SkillPermissionSettings'
+import { FullAccessDialog } from './FullAccessDialog'
 import { mergeOutline } from '../lib/mergeOutline'
 
 type RequestInput = { message: string; file: File | null; previousTaskId: string | null; permissionId?: string }
@@ -50,6 +52,9 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [busy, setBusy] = useState(false)
   const [permissions, setPermissions] = useState(readSkillPermissions)
   const [permissionNotice, setPermissionNotice] = useState('')
+  // 仅用户点击弹窗确认后才持久化授权；存储失败时留在弹窗内显示错误。
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false)
+  const [permissionSaveError, setPermissionSaveError] = useState('')
   const controller = useRef<AbortController | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const nextId = useRef(0)
@@ -152,12 +157,30 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     } finally { if (controller.current === request) { controller.current = null; setBusy(false) } }
   }
 
+  /** 接收菜单选择；开启先展示确认，关闭则直接保存，忙碌期间不修改。 */
   function changeFullAccess(enabled: boolean) {
-    // 完全访问会自动同意后续技能操作，开启前必须展示风险并由用户确认。
-    if (enabled && !window.confirm('开启后，浏览器会自动同意所有技能权限申请，包括读取资料、运行脚本和保存文件。操作可能读取或修改数据，错误或恶意技能可能造成损失。仅在信任技能和当前设备时开启。确定继续吗？')) return
+    if (busy) return
+    if (enabled) {
+      setPermissionSaveError('')
+      setConfirmFullAccess(true)
+      return
+    }
+    saveFullAccess(false)
+  }
+
+  /** 保存已确认的模式；成功后关闭弹窗，失败保留原权限并展示存储错误。 */
+  function saveFullAccess(enabled: boolean) {
+    if (busy) return
     const next = { ...readSkillPermissions(), fullAccess: enabled }
-    if (!saveSkillPermissions(next)) { setPermissionNotice('浏览器无法保存权限设置，请检查本地存储。'); return }
+    if (!saveSkillPermissions(next)) {
+      const message = '浏览器无法保存权限设置，请检查本地存储后重试。'
+      setPermissionNotice(message)
+      setPermissionSaveError(message)
+      return
+    }
     setPermissions(next)
+    setConfirmFullAccess(false)
+    setPermissionSaveError('')
     setPermissionNotice(enabled ? '完全访问已开启，技能操作将自动授权。' : '完全访问已关闭，已单独允许的操作仍会自动授权。')
   }
 
@@ -168,7 +191,6 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   }
 
   return <main className="chat-panel"><header className="chat-header"><div className="breadcrumb"><span>工作空间</span><span>/</span><strong>新的演示文稿</strong></div><div className="header-right"><div className="view-switch" aria-label="工作区视图"><button type="button" className={view === 'chat' ? 'active' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button><button disabled={!outline} type="button" className={view === 'outline' ? 'active' : ''} aria-pressed={view === 'outline'} onClick={() => setView('outline')}>大纲</button></div></div></header>
-    <details className="skill-permission-settings"><summary>技能权限设置{permissions.fullAccess ? '（完全访问已开启）' : ''}</summary><p>完全访问会自动允许技能申请的读取、脚本执行和文件写入，可能造成数据泄露或修改，请仅在信任技能和设备时开启。权限保存在本浏览器。</p><label><input type="checkbox" checked={permissions.fullAccess} disabled={busy} onChange={event => changeFullAccess(event.target.checked)} /> 允许所有技能操作（完全访问）</label> <button type="button" disabled={busy} onClick={resetPermissions}>清除所有技能授权</button>{permissionNotice && <p role="status">{permissionNotice}</p>}</details>
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} awaitingUser={turn.result?.status === 'awaiting_user'} incomplete={Boolean(turn.error) || turn.result?.status === 'interrupted'} />
@@ -195,7 +217,11 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
       </div></div></div>)}</div></div></div>
     {view === 'outline' && outline && <OutlinePanel changes={changes} outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}
+      permissionControl={<SkillPermissionSettings fullAccess={permissions.fullAccess} scopeCount={permissions.scopes.length}
+        busy={busy} notice={permissionNotice} onFullAccessChange={changeFullAccess} onReset={resetPermissions} />}
       placeholder="说说你的想法，或者继续补充资料…" busy={busy}
       onStop={() => controller.current?.abort()} templateName={selected?.file_name} />
+    {confirmFullAccess && <FullAccessDialog busy={busy} error={permissionSaveError}
+      onCancel={() => setConfirmFullAccess(false)} onConfirm={() => saveFullAccess(true)} />}
   </main>
 }

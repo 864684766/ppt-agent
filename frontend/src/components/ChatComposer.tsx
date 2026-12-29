@@ -1,4 +1,4 @@
-import { useRef, type FormEvent } from 'react'
+import { useRef, type FormEvent, type ReactNode } from 'react'
 import { ArrowUp, FileText, Paperclip, Square, X } from 'lucide-react'
 import { Button } from './ui/button'
 
@@ -7,10 +7,11 @@ type Props = {
   busy: boolean; templateName?: string
   onText: (value: string) => void; onFile: (value: File | null) => void
   onSubmit: (event: FormEvent) => void; onStop: () => void
+  permissionControl: ReactNode // 工作区提供的权限入口，放在附件左侧；输入框不管理授权。
 }
 
 export function ChatComposer({text, file, placeholder, busy, templateName,
-  onText, onFile, onSubmit, onStop}: Props) {
+  onText, onFile, onSubmit, onStop, permissionControl}: Props) {
   const fileInput = useRef<HTMLInputElement>(null)
   return (
     <div className="composer-wrap">
@@ -23,6 +24,8 @@ export function ChatComposer({text, file, placeholder, busy, templateName,
       </span>
       </div>}<div className="composer-actions">
       <div>
+      {/* 权限与附件共用工具栏，弹层向上展开，不占对话区域高度。 */}
+      {permissionControl}
       <input ref={fileInput} type="file" accept=".txt,.md,.pdf,.doc,.docx,.xlsx,.pptx" hidden onChange={(event) => { onFile(event.target.files?.[0] ?? null); event.target.value = '' }} />
       <button type="button" className="tool-button" onClick={() => fileInput.current?.click()}>
       <Paperclip size={16} />
