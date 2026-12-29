@@ -217,7 +217,7 @@ MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_
 
 RequestAnalysis.user_quotes 为可选字符串列表，默认空，由需求分析摘录本轮用户正文。图内部 user_message 为当前自由输入字符串，选项回答时为空。工作流核对原文后将摘录与助手答复存入 prior_inputs，后续汇总沿用。summary_inputs 的 MaterialReference.kind 新增 user（用户原文）、outline（旧大纲正文），source_id 使用同名类别，block_ids 为空列表，均不表示经外部核实。
 
-需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；需求澄清 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。内部 OutlineSkillChoice 只接收目录编号或明确的 null，由需求分析 Agent 校验编号并选择后续分支。
+需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；需求澄清 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。需求分析 Agent 在同一次调用中接收 RequestAnalysis.skill_id（可选字符串，默认 None），核对目录后交给工作流分流。
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 
@@ -244,7 +244,7 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 
 
-大纲技能路由使用 RequestAnalysis.skill_id 指向本轮发现的目录项。先判断资料来源，再按需匹配技能编号；同一计划可同时使用技能与网页或文件。MaterialSummaryAgent 产生 SkillOutlineNotes.notes，工作流生成 MaterialReference(kind="skill") 供汇总和续轮引用。
+RequestAnalysis.skill_id 由目录选择产生。SkillAgent 读取该编号的入口，并按模型逐轮请求读取内置参考文件。文件正文和工具消息不写入图状态。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 
@@ -252,7 +252,6 @@ OutlineBullet.point_ids 在手动新增时用 manual: 加 UUID 标记用户撰�
 
 MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折线类型。rows 为按序展示的数据行。
 
-SkillOutlineCopy 和 SkillSlideCopy 是普通技能首稿的内部模型输出。汇总 Agent 生成主题、页标题和要点，资料工作流分配引用并组装公开大纲。
 
 需求分析的 topic_relation 由资料工作流用于选择本轮素材。前端在同一会话中按要点编号追加页面。技能编号可与网页或文件来源同时存在。
 
@@ -277,9 +276,7 @@ Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，
 对话续轮 analysis.plan.outline_action 为字符串，默认 append 新增一页，append_many 按明确要求新增多页，extend 补充指定页，replace 改写指定页。target_title 是修改时唯一匹配的旧内容页标题，新增时为 null。需求分析模型提出操作，来源另由 source_mode 决定。首稿按内容分页。result.outline 交付本轮页面，前端保留原稿，按操作合并。prior_outline 在下轮从同主题检查点重建，不包含浏览器手工修改。
 
 
-### 技能授权
+### 访问授权
 
-SkillPlanner 输出 skills/skill_plan.py 中的 SkillPlan 和 SkillCall，由工作流校验并保存为内部 SkillSession。
-materials/request_analysis.py 的 needs_calculation 标记具体计算意图，便于续轮再次选技能。
-materials/material_collection_state.py 保存 skill_session、skill_report 与本次请求的 skill_permissions 快照。长期设置保存在浏览器 localStorage，请求快照保存在当前图的内存检查点，不从上一轮继承。skills/skill_permissions.py 定义 SkillPermissions 的 full_access（默认 false）和 scopes（默认空，最多100个范围）。
-chat/chat_request.py 的 permission_id 供前端回复当前技能问题。ChatQuestion.is_skill_permission 由后端判定卡片类型，permission_scope 为技能授权的精确范围，普通问题为 null。API 通过 waiting_question 和 notice 公开授权信息，不返回脚本的原始输出字段。
+materials/material_collection_state.py 保存 permission_scope（申请或刚批准的范围，消费后清空）与本次请求的 access_permissions 快照。长期设置保存在浏览器 localStorage，请求快照保存在当前图的内存检查点，不从上一轮继承。chat/access_permissions.py 定义 AccessPermissions 的 full_access（默认 false）和 scopes（默认空，最多100个范围）。
+chat/chat_request.py 的 permission_id 供前端回复当前授权问题。ChatQuestion.permission_scope 由后端给出联网或外部文件操作的精确范围，普通问题为 null。API 通过 waiting_question 和 notice 公开授权信息，不返回脚本的原始输出字段。

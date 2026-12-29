@@ -29,14 +29,13 @@ class ChatResearchSource(BaseModel):
 
 
 class ChatQuestion(BaseModel):
-    """等待用户决定的问题。技能授权通过原任务和问题编号恢复。"""
+    """等待用户决定的问题。访问授权通过原任务和问题编号恢复。"""
 
-    is_skill_permission: bool = Field(default=False, description="由工作流的问题类型生成，只有技能授权卡片为真。")
-    permission_scope: str | None = Field(default=None, description="技能授权的精确范围标识，供当前浏览器匹配已保存的许可；普通问题为null。")
+    permission_scope: str | None = Field(default=None, description="访问授权的精确范围标识，供当前浏览器匹配已保存的许可；普通问题为null。")
     question_id: str = Field(description="当前问题编号；授权回答时须与任务对应。")
     question: str = Field(description="可展示的问题。")
     reason: str = Field(description="询问原因及已知资料缺口。")
-    options: list[str] = Field(description="技能授权为允许一次、始终允许、不允许。按显示顺序排列的澄清选项文字，开放问题为空。资料不足时使用 provide_materials、use_current 或 end_conversation 操作代码。")
+    options: list[str] = Field(description="访问授权为允许一次、始终允许、不允许。按显示顺序排列的澄清选项文字，开放问题为空。资料不足时使用 provide_materials、use_current 或 end_conversation 操作代码。")
     allow_free_text: bool = Field(description="是否允许自由文字回答；澄清需求时通常为true。")
 
 
@@ -52,7 +51,7 @@ class ChatReadResponse(BaseModel):
     summary: MaterialSummaryContent | None = Field(description="跨来源汇总要点和内容问题；未完成时为null。")
     outline: PresentationOutline | None = Field(description="本轮生成的分页大纲，续轮按 analysis.plan 的操作合入已有页面。中断时可能包含由已有要点编排的草稿，未产出时为null。")
     outline_error: Literal["model_timeout", "model_connection", "output_too_long", "generation_failed"] | None = Field(description="大纲生成失败分类；已收集的资料可用于续轮。")
-    summary_inputs: list[MaterialInputPoint] = Field(description="汇总输入要点及网页、文件、技能、对话或大纲来源，供point_ids反查。")
+    summary_inputs: list[MaterialInputPoint] = Field(description="汇总输入要点及网页、文件、对话或大纲来源，供point_ids反查。")
     sources: list[ChatResearchSource] = Field(description="已读取网页的标题、地址与截断状态；没有网页时为空。")
     file_sources: dict[str, str] = Field(default_factory=dict, description="文件来源编号到文件名的映射，包含本轮与沿用的文件；用于结合block_ids定位引用。")
     report: dict | None = Field(description="网页、文件阶段报告及有效来源数量和内容问题；需求分析阶段结束时可能为null。")

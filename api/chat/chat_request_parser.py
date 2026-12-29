@@ -61,19 +61,19 @@ async def _parse_multipart(request: Request) -> ChatSubmission:
     async with open_chat_form(request, max_file_bytes=settings.upload_max_file_bytes) as form:
         items = form.multi_items()
         names = [name for name, _ in items]
-        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id", "permission_id", "skill_permissions"}:
+        if len(names) != len(set(names)) or "message" not in names or not set(names) <= {"message", "file", "previous_task_id", "permission_id", "access_permissions"}:
             raise FileUploadError("invalid_fields", "请求含不支持或重复的表单字段。")
         try:
             # multipart 的对象字段以 JSON 文本传输，再交给同一 ChatRequest 校验。
-            permission_json = form.get("skill_permissions")
+            permission_json = form.get("access_permissions")
             permissions = json.loads(permission_json) if isinstance(permission_json, str) else None
             if permission_json is not None and permissions is None:
-                raise ValueError("技能权限必须是对象。")
+                raise ValueError("访问权限必须是对象。")
             parameters = ChatRequest.model_validate({
                 "message": form["message"],
                 "permission_id": form.get("permission_id"),
                 "previous_task_id": form.get("previous_task_id"),
-                **({"skill_permissions": permissions} if permission_json is not None else {}),
+                **({"access_permissions": permissions} if permission_json is not None else {}),
             })
         except (ValidationError, ValueError):
             raise FileUploadError("invalid_message", "请检查message和上一轮的previous_task_id。") from None

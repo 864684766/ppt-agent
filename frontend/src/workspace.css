@@ -139,7 +139,7 @@
 .full-access-capability>svg{flex:none}
 .full-access-capability strong{display:block;font-size:13px;font-weight:600;line-height:1.6}
 .full-access-capability p{margin:2px 0 0;color:#969099;font-size:12px;line-height:1.65}
-.capability-files{color:#57a2e8}.capability-scripts{color:#66616b}.capability-reports{color:#62afbc}
+.capability-web{color:#57a2e8}.capability-files{color:#62afbc}
 .full-access-warning{margin:17px 0;color:#928a95;font-size:12px;line-height:1.85}
 .full-access-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:19px}
 .full-access-actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:9px 21px;border:0;border-radius:24px;font-size:13px;transition:background 150ms ease}

@@ -21,7 +21,7 @@ def build_agent(plans):
     model.with_structured_output.return_value = AsyncMock()
     model.with_structured_output.return_value.ainvoke.side_effect = plans
     prompt = Path(__file__).parents[1] / "prompts/materials/request_analysis.md"
-    return RequestAnalysisAgent(model=model, prompt=prompt.read_text(encoding="utf-8"), skill_prompt=""), model
+    return RequestAnalysisAgent(model=model, prompt=prompt.read_text(encoding="utf-8")), model
 
 
 @pytest.mark.parametrize("resume_task", [True, False])
@@ -49,6 +49,10 @@ def test_choose_then_generate_outline(resume_task):
                                             answer="光头强")
         else:
             outline = await workflow.run(thread_id="choose", previous_task_id="compare", question="光头强")
+        # 澄清答案不代表同意联网，必须再次提交本轮授权编号。
+        assert outline["permission_scope"] == "network:web-research"
+        outline = await workflow.answer(thread_id="compare" if resume_task else "choose",
+                                        question_id=outline["waiting_question"]["question_id"], answer="允许一次")
         assert outline["status"] == "completed" and outline["outline"]["slides"]
         assert [item["content"] for item in outline["summary_inputs"]] == ["光头强是一名伐木工。"]
         edited = await workflow.run(thread_id="edit", previous_task_id="compare" if resume_task else "choose", question="标题改短")
@@ -99,7 +103,7 @@ def test_exam_ppt_empty_clarification_keeps_web_route():
         summary.summarize.side_effect = lambda **kwargs: draft_from_material_points(kwargs["points"])
         workflow = ConversationWorkflow(request_agent=agent, web_workflow=research,
                                         file_workflow=AsyncMock(), summary_agent=summary)
-        state = await workflow.run(thread_id="exam", question=(
+        state = await workflow.run(thread_id="exam", access_permissions={"scopes": ["network:web-research"]}, question=(
             "给我介绍一下高级信息系统项目管理师软考的相关学习内容和计划安排，"
             "并且提炼出一些相关的重点展示，形成一个PPT"))
         assert state["status"] == "completed" and state["outline"]

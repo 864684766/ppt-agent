@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation
 from domain.materials.material_model_identifiers import MaterialModelIdentifiers
 from domain.materials.outline_stream import outline_stream
-from models.materials.material_summary import SkillOutlineCopy, SkillOutlineNotes, MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
+from models.materials.material_summary import MaterialInputPoint, MaterialMergedPoint, MaterialOutlineDraft, MaterialSummary
 from domain.presentations.visual_data import read_visual
 from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
 
@@ -60,52 +60,6 @@ class MaterialSummaryAgent:
         # 以紧凑 JSON 的字符数估算输入规模，避免少量短内容被拆成很多批。
         self._batch_char_budget = min(12_000, output_tokens)
         self._batch_concurrency = batch_concurrency
-
-    @log_operation("agent.MaterialSummaryAgent.prepare_skill_outline")
-    async def prepare_skill_outline(self, question: str, instructions: str) -> SkillOutlineCopy:
-        """一次生成技能首稿，由调用方为正文要点分配引用编号。
-
-        Args:
-            question: 用户本轮要求，包含主题、目标听众或明确指定的结构。
-            instructions: 已选技能的说明正文，由工作流读取后传入。
-
-        Returns:
-            SkillOutlineCopy，包含整份大纲的标题和各页标题、正文要点。
-        """
-        prompt = ("根据用户要求和领域技能写可直接展示的中文大纲。只返回 JSON，"
-                  '格式为 {"title":"主题","slides":[{"title":"本页主题","bullets":["具体要点"]}]}。'
-                  "普通首稿写2至4页，每页1至3条一句话要点，全稿最多8条建议要点，优先满足用户明确的结构要求。"
-                  "把示例行程或建议标明为建议。省略技能推广、安装和接口操作。"
-                  "不声称已查询实时价格、库存或完成外部操作。")
-        model = self._chat.with_structured_output(SkillOutlineCopy, method="json_mode")
-        response = await model.ainvoke([("system", prompt), ("human", json.dumps(
-            {"本轮要求": question, "技能说明": instructions}, ensure_ascii=False))])
-        return SkillOutlineCopy.model_validate(response)
-
-    @log_operation("agent.MaterialSummaryAgent.prepare_skill_notes")
-    async def prepare_skill_notes(self, question: str, instructions: str) -> list[str]:
-        """根据技能准备内容要点，供后续汇总或分页使用。
-
-        Args:
-            question: 用户本轮要求，用于确定需要准备哪些内容。
-            instructions: 已选技能的说明正文，用于指导内容组织。
-
-        Returns:
-            按模型输出顺序排列的短句列表，每条已去除首尾空白。
-
-        Raises:
-            MaterialSummaryOutputError: 至少一条模型要点去除空白后为空。
-        """
-        model = self._chat.with_structured_output(SkillOutlineNotes, method="json_mode")
-        prompt = ("按所选技能与用户主题准备可直接用于 PPT 的中文内容。输出 JSON 对象，notes 数组含 1 至 8 条短句。"
-                  "针对听众写实质内容，规划请求可组织为示例安排。略过接口操作、安装步骤和技能自我介绍。"
-                  "当前只可使用提供的信息，不声称已执行外部查询或脚本，不虚构个人测量值和数据。")
-        reply = await model.ainvoke([("system", prompt), ("human", json.dumps(
-            {"本轮要求": question, "技能说明": instructions}, ensure_ascii=False))])
-        notes = [s.strip() for s in SkillOutlineNotes.model_validate(reply).notes]
-        if not all(notes):
-            raise MaterialSummaryOutputError("技能返回了空要点。")
-        return notes
 
     @log_operation("agent.MaterialSummaryAgent.summarize")
     async def summarize(self, *, question: str, points: list[MaterialInputPoint],

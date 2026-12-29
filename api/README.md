@@ -21,6 +21,6 @@ API 层负责 HTTP 接入、传输及运行资源的组装；资料规则和模�
 LangSmith 追踪默认关闭。启用时在本机 `.env` 或系统环境设置 `LANGSMITH_TRACING=true`、`LANGSMITH_API_KEY` 和已注册的 `LANGSMITH_AGENT_ID`，按工作区配置区域地址和环境。HTTP 请求内启用追踪，客户端隐藏输入输出；运行名称、元数据和异常可能仍包含运行信息，需在实际环境核查。关闭服务时尝试刷新追踪；token 数依赖模型供应商返回，真实平台显示尚未验证。
 
 
-技能授权复用 POST /ppt-agent/v1/chat/stream，提交原 previous_task_id、当前 permission_id 与 message 选项。恢复原任务，不创建新任务。见[技能授权](../docs/调试/接口调试说明.md#技能授权)。
+访问授权复用 POST /ppt-agent/v1/chat/stream，提交原 previous_task_id、当前 permission_id 与 message 选项。恢复原任务，不创建新任务。见[访问授权](../docs/调试/接口调试说明.md#访问授权)。
 
-响应中的技能权限问题包含 permission_scope，供浏览器保存长期许可。每次请求提交 skill_permissions 快照，服务端直接匹配技能权限，不额外发起授权往返。未提供快照默认询问；手动回答仍检查问题编号。长期许可由浏览器保存，当前请求快照可能保存在内存检查点，不跨下一轮继承。
+响应中的联网检索与外部文件操作问题包含 permission_scope，供浏览器保存长期许可。每次请求提交 access_permissions 快照，服务端直接匹配访问范围，不额外发起授权往返。未提供快照默认在联网或操作外部文件前询问，内置文本无需询问，外部文件执行尚未接入；手动回答仍检查问题编号。长期许可由浏览器保存，当前请求快照可能保存在内存检查点，不跨下一轮继承。

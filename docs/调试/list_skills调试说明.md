@@ -1,16 +1,6 @@
 # 第六个工具：list_skills
 
-日期：2026-11-04。状态：独立实现、JSON定义检查及真实本地技能目录验证完成；read_skill已独立实现；Agent选择技能、附属资源读取和执行脚本尚未实现。
-
-## 运行与断点
-
-```powershell
-uv run --locked --no-sync python -m pytest tests/test_list_skills.py -s -q
-```
-
-PyCharm以pytest运行tests/test_list_skills.py，附加参数-s；在`result = await tool.ainvoke(arguments)`打断点，F8后查看result。keyword为空列出全部，改为法律或nutrition可看字面筛选。不会调用模型、联网或运行技能脚本。
-
-固定从项目根目录skills/读取，不通过环境变量切换目录。目录不存在明确报错，不自动创建。只扫描一级目录中的SKILL.md，不递归扫描技能内tests、src、脚本或配置。链接目录、junction及链接SKILL.md不读取。
+当前聊天已接入发现、匹配和内置参考文件的逐轮读取。断点、测试命令及验收边界见[技能读取调试](接口调试说明.md#技能重建第一步)。以下为早期独立工具记录，原独立测试入口已移除。
 
 ## 职责边界
 

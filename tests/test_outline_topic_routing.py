@@ -1,9 +1,9 @@
-"""验证主题切换、空资料和技能与网页共同执行的工作流。"""
+"""验证主题切换、空资料和选中技能后的分流的工作流。"""
 
 from workflows.materials.conversation_workflow.conversation_report import _finalize_outline
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from domain.materials.material_outline_draft import draft_from_material_points
@@ -19,49 +19,34 @@ def outcome(plan: RequestAnalysis) -> RequestAnalysisResult:
 def test_skill_choice_does_not_skip_web_source_analysis():
     """已有匹配技能时仍执行来源判断，保留模型选出的网页分支。"""
     async def replay():
-        agent = RequestAnalysisAgent.__new__(RequestAnalysisAgent)
-        # 匹配步骤只返回目录编号，来源判断仍由需求模型完成。
-        agent._match_outline_skill = AsyncMock(return_value="career")
-        agent._model = AsyncMock()
-        agent._model.ainvoke.return_value = RequestAnalysis(source_mode="web", topic_relation="new")
-        agent._prompt = "判断来源"
-        agent._recovery_prompt = ""
+        model, catalog = Mock(), AsyncMock()
+        catalog.ainvoke.return_value = {"items": [
+            {"skill_id": "career", "name": "career", "description": "职业规划"}]}
+        analyzer = AsyncMock()
+        model.with_structured_output.return_value = analyzer
+        analyzer.ainvoke.return_value = RequestAnalysis(source_mode="web", topic_relation="new", skill_id="career")
+        agent = RequestAnalysisAgent(model=model, prompt="判断来源", list_skills=catalog)
         analysis = await agent.analyze(message="搜索资料制定职业规划", has_file=False)
         assert analysis.plan.source_mode == "web" and analysis.plan.skill_id == "career"
-        agent._model.ainvoke.assert_awaited_once()
+        analyzer.ainvoke.assert_awaited_once()
 
     asyncio.run(replay())
 
 
-def test_new_topic_discards_old_material_and_uses_skill_and_search():
-    """新规划读取技能和网页，汇总不得出现旧主题正文。"""
+def test_selected_skill_stops_after_reading():
+    """即使来源同时要求网页，技能读取结束也不能静默改走网页或直接编写大纲。"""
     async def replay():
-        request_agent = AsyncMock()
-        request_agent.analyze.return_value = outcome(RequestAnalysis(
-            source_mode="web", skill_id="career", topic_relation="new"))
-        web_workflow = AsyncMock()
-        web_workflow.run.return_value = {"report": None, "page_extractions": [{
-            "candidate_id": "career_page", "points": [{"content": "持续提升工程能力", "candidate_ids": ["career_page"]}]}]}
-        skill_reader = AsyncMock()
-        skill_reader.ainvoke.return_value = {"content": "职业规划方法"}
-        summary_agent = AsyncMock()
-        summary_agent.prepare_skill_notes.return_value = ["制定成长目标"]
-        summary_agent.summarize.side_effect = lambda **kwargs: draft_from_material_points(kwargs["points"])
-        workflow = ConversationWorkflow(request_agent=request_agent, web_workflow=web_workflow,
-                                        file_workflow=AsyncMock(), summary_agent=summary_agent,
-                                        read_skill=skill_reader)
-        old_outline = {"title": "西游记", "slides": [{"title": "人物", "role": "content",
-                       "bullets": [{"content": "孙悟空", "point_ids": ["manual:1"]}]}]}
-        await workflow._graph.aupdate_state({"configurable": {"thread_id": "old"}},
-            {"question": "介绍西游记", "status": "completed", "outline": old_outline,
-             "waiting_question": None}, as_node="finalize")
-        result = await workflow.run(thread_id="new", previous_task_id="old",
-                                    question="参考网上资料做一份程序员职业规划")
-        assert result["outline"]
-        assert all("孙悟空" not in item["content"] for item in result["summary_inputs"])
-        assert "西游记" not in web_workflow.run.await_args.kwargs["question"]
-        skill_reader.ainvoke.assert_awaited_once()
-        web_workflow.run.assert_awaited_once()
+        request, skill, web, summary = [AsyncMock() for _ in range(4)]
+        request.analyze.return_value = outcome(RequestAnalysis(source_mode="web", skill_id="flyai", topic="旅行"))
+        skill.read_instructions.return_value = ["SKILL.md", "references/search-flight.md"]
+        workflow = ConversationWorkflow(request_agent=request, web_workflow=web, file_workflow=AsyncMock(),
+                                        summary_agent=summary, skill_agent=skill)
+        state = await workflow.run(thread_id="travel", question="查询航班")
+        assert state["status"] == "interrupted" and state["outline"] is None
+        assert "references/search-flight.md" in state["message"] and state["waiting_question"] is None
+        skill.read_instructions.assert_awaited_once()
+        web.run.assert_not_awaited()
+        summary.summarize.assert_not_awaited()
 
     asyncio.run(replay())
 
@@ -108,7 +93,7 @@ def test_intro_switch_and_explicit_return_to_old_topic():
         workflow = ConversationWorkflow(request_agent=request_agent, web_workflow=research,
                                         file_workflow=AsyncMock(), summary_agent=summary_agent)
         first = await workflow.run(thread_id="exam", question="做软考学习计划，第一阶段学习项目管理")
-        second = await workflow.run(thread_id="journey", previous_task_id="exam", question="再给我介绍一下西游记")
+        second = await workflow.run(thread_id="journey", access_permissions={"scopes": ["network:web-research"]}, previous_task_id="exam", question="再给我介绍一下西游记")
         assert first["outline"] and second["outline"]
         assert [item["content"] for item in second["summary_inputs"]] == ["唐僧师徒西天取经"]
         assert "软考" not in research.run.await_args.kwargs["question"]
@@ -129,17 +114,18 @@ def test_intro_switch_and_explicit_return_to_old_topic():
     asyncio.run(replay())
 
 
-def test_clarification_skips_skill_lookup():
-    """缺少主题时直接询问，验证技能匹配没有消耗额外调用。"""
+def test_clarification_defers_skill_activation():
+    """模型同时返回技能和问题时，只保留追问，等用户回答后重新决策。"""
     async def replay():
-        agent = RequestAnalysisAgent.__new__(RequestAnalysisAgent)
-        agent._model = AsyncMock()
-        agent._model.ainvoke.return_value = RequestAnalysis(source_mode="undetermined", clarification="哪个主题？")
-        agent._prompt = "判断来源"
-        agent._match_outline_skill = AsyncMock()
+        model, catalog = Mock(), AsyncMock()
+        catalog.ainvoke.return_value = {"items": [
+            {"skill_id": "career", "name": "career", "description": "职业规划"}]}
+        model.with_structured_output.return_value.ainvoke = AsyncMock(return_value=RequestAnalysis(
+            source_mode="undetermined", clarification="哪个主题？", skill_id="career"))
+        agent = RequestAnalysisAgent(model=model, prompt="判断来源", list_skills=catalog)
         analysis = await agent.analyze(message="整理一下", has_file=False)
         assert analysis.plan.clarification == "哪个主题？"
-        agent._match_outline_skill.assert_not_awaited()
+        assert analysis.plan.skill_id is None
 
     asyncio.run(replay())
 

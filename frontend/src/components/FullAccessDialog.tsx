@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, FilePlus2, FolderOpen, Terminal } from 'lucide-react'
+import { AlertTriangle, FolderOpen, Globe } from 'lucide-react'
 
 type FullAccessDialogProps = {
   busy: boolean // 请求执行期间禁用确认，避免改变正在使用的权限快照。
@@ -34,19 +34,16 @@ export function FullAccessDialog({ busy, error, onCancel, onConfirm }: FullAcces
     aria-describedby={descriptionId} onCancel={event => { event.preventDefault(); onCancel() }}>
     <div className="full-access-dialog-content">
       <h2 id={titleId}><AlertTriangle size={22} aria-hidden="true" />要开启完全访问权限吗？</h2>
-      <p id={descriptionId} className="full-access-intro">开启后，技能可在支持的范围内执行以下操作，无需再逐项向你请求批准。</p>
+      <p id={descriptionId} className="full-access-intro">开启后，所有对话中的以下操作将自动获准。实际可执行的操作取决于已接入的工具。</p>
       <div className="full-access-capabilities">
+        <div className="full-access-capability"><Globe className="capability-web" size={23} aria-hidden="true" />
+          <div><strong>联网搜索与读取网页</strong><p>向搜索服务发送搜索词，可能包含附件要点，也可访问你提供的网址</p></div>
+        </div>
         <div className="full-access-capability"><FolderOpen className="capability-files" size={23} aria-hidden="true" />
-          <div><strong>读取参考资料</strong><p>读取技能内的参考文本，并交给模型使用</p></div>
-        </div>
-        <div className="full-access-capability"><Terminal className="capability-scripts" size={23} aria-hidden="true" />
-          <div><strong>运行计算脚本</strong><p>执行已审核的本地计算操作，并使用计算结果</p></div>
-        </div>
-        <div className="full-access-capability"><FilePlus2 className="capability-reports" size={23} aria-hidden="true" />
-          <div><strong>保存结果文件</strong><p>在项目报告目录中新建计算结果文本文件</p></div>
+          <div><strong>外部文件与文件夹</strong><p>读取、新建、修改或删除文件。当前尚未接入外部文件操作。</p></div>
         </div>
       </div>
-      <p className="full-access-warning">这可能带来数据泄露或错误操作风险，请仅在信任技能和当前设备时开启。授权仅保存在本浏览器，你可以随时关闭或重置。</p>
+      <p className="full-access-warning">这可能带来数据泄露或文件丢失风险，请仅在信任技能和当前设备时开启。授权仅保存在本浏览器，你可以随时关闭或重置。</p>
       {error && <p className="full-access-error" role="alert">{error}</p>}
       <div className="full-access-actions">
         <button ref={cancelButton} type="button" className="full-access-cancel" onClick={onCancel}>取消</button>

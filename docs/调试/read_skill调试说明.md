@@ -1,21 +1,6 @@
 # 第七个工具：read_skill
 
-日期：2026-11-04。状态：独立实现、JSON定义检查和实际技能文件结果验证完成；尚未接入Agent选技能循环、资源读取或脚本执行。
-
-## 运行与断点
-
-```powershell
-uv run --locked --no-sync python -m pytest tests/test_read_skill.py -s -q
-```
-
-PyCharm以pytest运行tests/test_read_skill.py，参数-s。在`result = await tool.ainvoke(arguments)`打断点，查看result。默认读取fitness-nutrition；可把arguments改成list_skills返回的其他skill_id，例如flyai、legal-issue-research。完整输出可能较长，不调用模型、不联网、不执行技能脚本。
-
-```python
-arguments = {"skill_id": "fitness-nutrition"}
-result = await tool.ainvoke(arguments)
-```
-
-工具根目录由宿主固定组装为PROJECT_ROOT / "skills"。工具输入不接受目录、references路径或scripts路径。没有新增HTTP接口，因此本次通过PyCharm/pytest测试，不提供不存在的Postman地址。
+当前聊天已接入发现、匹配和内置参考文件的逐轮读取。断点、测试命令及验收边界见[技能读取调试](接口调试说明.md#技能重建第一步)。以下为早期独立工具记录，原独立测试入口已移除。
 
 ## 字段
 

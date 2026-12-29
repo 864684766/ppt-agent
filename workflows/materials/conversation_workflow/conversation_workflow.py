@@ -1,6 +1,6 @@
 """按意图编排网页、文件、汇总及人工决定；不负责HTTP或资源创建。"""
 
-from workflows.materials.conversation_workflow.conversation_routes import _route_analysis, _route_after_file, _route_after_skill, _route_finalized, _route_answer
+from workflows.materials.conversation_workflow.conversation_routes import _route_network, _route_analysis, _route_after_file, _route_finalized, _route_answer
 
 from uuid import uuid4
 import asyncio
@@ -8,12 +8,12 @@ import logging
 import re
 from typing import cast
 
-from langchain_core.tools import BaseTool
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
-from workflows.materials.conversation_workflow.skill_steps import SkillSteps, permission_answer
-from langgraph.graph import START, StateGraph
+from agents.materials.skill_agent import SkillAgent
+from workflows.materials.conversation_workflow.access_permissions import check_web_access, permission_answer
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from workflows.materials.conversation_workflow.conversation_report import (
@@ -27,9 +27,6 @@ from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
 from domain.materials.outline_revision import apply_page_scope, outline_snapshot, outline_instruction
 from domain.materials.material_outline_draft import draft_from_material_points
-from domain.presentations.visual_data import visual_kind
-from models.outlines.presentation_outline import OutlineBullet, OutlineSlide, PresentationOutline
-from models.materials.material_summary import MaterialMergedPoint, MaterialReference, MaterialSummary
 from domain.materials.material_summary_inputs import outline_input_points, file_summary_points, web_summary_points
 from domain.web.provided_web_addresses import provided_web_candidates
 from models.materials.request_analysis import RequestAnalysis, RequestAnalysisResult
@@ -54,13 +51,12 @@ class ConversationWorkflow:
     """按本轮意图调度资料能力；内存检查点与本实例同生命周期。"""
 
     def __init__(self, *, request_agent: RequestAnalysisAgent, web_workflow: WebResearchWorkflow, file_workflow: MaterialCollectionWorkflow,
-                 summary_agent: MaterialSummaryAgent, target_count: int = 5, read_skill: BaseTool | None = None,
-                 skill_steps: SkillSteps | None = None) -> None:
-        """参数：request_agent：负责分析本轮意图和资料来源的 Agent；web_workflow：负责搜索、读取网页并提炼要点的工作流；file_workflow：负责读取并提炼上传文件的工作流；summary_agent：负责资料汇总与大纲编排的 Agent；target_count：期望的有效资料来源数；read_skill：读取选中技能说明的工具。skill_steps：宿主组装的授权步骤，未提供时仅读取入口。"""
+                 summary_agent: MaterialSummaryAgent, target_count: int = 5,
+                 skill_agent: SkillAgent | None = None) -> None:
+        """借用需求分析、网页、附件与汇总组件。skill_agent 负责选中后的工具调用。目标来源数必须在 1 到 20 之间。"""
         if not 1 <= target_count <= 20:
             raise ValueError("目标来源数须为1至20。")
-        self._read_skill = read_skill
-        self._skill_steps = skill_steps
+        self._skill_agent = skill_agent
         # 同一个事件循环中先登记再 await，防止同一任务被双击并发恢复。
         self._answering: set[str] = set()
         self._web = web_workflow
@@ -71,7 +67,10 @@ class ConversationWorkflow:
         graph = StateGraph(MaterialCollectionState)
         graph.add_node("analyze", self._analyze)
         graph.add_node("skill", self._collect_skill)
-        graph.add_conditional_edges("skill", _route_after_skill)
+        graph.add_edge("skill", END)  # 当前验收只运行技能读取，不能降级为通用内容生成。
+        # 所有联网路径共用同一个检查点，未批准前不会启动网页或并行任务。
+        graph.add_node("network", check_web_access)
+        graph.add_conditional_edges("network", _route_network)
         graph.add_node("parallel", self._collect_parallel)
         graph.add_node("web", self._collect_web)
         graph.add_node("file", self._file.collect)
@@ -93,10 +92,10 @@ class ConversationWorkflow:
                   file_content: bytes | None = None, allow_web: bool | None = None,
                   callbacks: list[BaseCallbackHandler] | None = None,
                   previous_task_id: str | None = None,
-                  skill_permissions: dict | None = None) -> MaterialCollectionState:
+                  access_permissions: dict | None = None) -> MaterialCollectionState:
         """收集一轮资料。指定上一轮时，沿用提炼要点和来源并创建新检查点。
 
-        参数：thread_id：本次任务的检查点编号；question：本轮需求；file_name 和 file_content：可选附件名称与字节；allow_web：False 禁止联网；callbacks：本次模型回调；previous_task_id：要续接的上一轮编号；skill_permissions：调用方本次提交的技能权限快照，None 表示逐项询问。
+        参数：thread_id：本次任务的检查点编号；question：本轮需求；file_name 和 file_content：可选附件名称与字节；allow_web：False 禁止网页检索，True 已允许，None 按本轮权限决定；callbacks：本次模型回调；previous_task_id：要续接的上一轮编号；access_permissions：调用方本次提交的访问权限快照，None 表示逐项询问。
         """
         if not thread_id.strip() or not question.strip():
             raise ValueError("任务编号和用户问题不能为空。")
@@ -119,7 +118,7 @@ class ConversationWorkflow:
             allow_web=allow_web, previous_materials=previous,
         )
         # 授权取自当前请求，不沿用上一轮检查点，避免用户清除设置后继续生效。
-        state["skill_permissions"] = skill_permissions or {"full_access": False, "scopes": []}
+        state["access_permissions"] = access_permissions or {"full_access": False, "scopes": []}
         try:
             # 复制图的返回状态，避免清理内部字段时修改图返回的原对象。
             # LangGraph 的泛型存根未保留此图的 TypedDict 输入类型。
@@ -177,10 +176,8 @@ class ConversationWorkflow:
             "target_count": self._target_count,
             "web": None,
             "file": None,
-            "skill_inputs": [],
-            "skill_session": None,
-            "skill_permissions": {"full_access": False, "scopes": []},
-            "skill_report": None,
+            "permission_scope": None,
+            "access_permissions": {"full_access": False, "scopes": []},
             "summary_inputs": [],
             "summary": None,
             "outline": None,
@@ -361,73 +358,20 @@ class ConversationWorkflow:
 
 
 
-    async def _skill_first_outline(self, question: str, instructions: str, skill_id: str) -> dict:
-        """将同一份分页文案映射到前端大纲、汇总和可续接的来源编号。
-
-        参数：question：用户本轮的需求文字；instructions：读取出的技能说明正文；skill_id：选中技能在目录中的编号。
-        """
-        copy = await self._summary.prepare_skill_outline(question, instructions)
-        slides = []
-        inputs = []
-        merged = []
-        for page in copy.slides:
-            bullets = []
-            for content in page.bullets:
-                # 同一技能可为多个话题起草，每条新内容单独编号。
-                point_id = f"skill:{uuid4().hex}"
-                inputs.append(MaterialInputPoint(point_id=point_id, content=content,
-                    references=[MaterialReference(kind="skill", source_id=skill_id)]))
-                bullets.append(OutlineBullet(content=content, point_ids=[point_id]))
-                merged.append(MaterialMergedPoint(content=content, point_ids=[point_id]))
-            slides.append(OutlineSlide(role="content", title=page.title, bullets=bullets))
-        outline = PresentationOutline(title=copy.title, slides=slides)
-        publish_outline_preview(inputs, prepared=outline)
-        serialized = [p.model_dump() for p in inputs]
-        logger.info("event=skill_outline_ready slides=%d points=%d", len(slides), len(inputs))
-        return {"skill_inputs": serialized, "summary_inputs": serialized, "outline": outline.model_dump(),
-                "summary": MaterialSummary(points=merged, issues=[]).model_dump(exclude={"outline"})}
-
     async def _collect_skill(self, state: MaterialCollectionState) -> dict:
-        """按已校验的目录编号读取技能，生成带来源的本轮要点。读取或模型失败时保留上轮资料。
-
-        参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。
-        """
+        """按分析得到的编号启动技能，公开已读取路径。失败或尚未执行的任务均不生成大纲。"""
         notify_progress("skill")
-        plan = (state["analysis"] or {})["plan"]
-        skill_id = plan["skill_id"]
+        skill_id = ((state["analysis"] or {}).get("plan") or {}).get("skill_id")
+        if not skill_id or self._skill_agent is None:
+            return {"status": "interrupted", "message": "技能执行组件不可用。"}
         try:
-            if self._read_skill is None:
-                raise ValueError("缺少技能读取工具。")
-            session = state.get("skill_session")
-            if session is None:
-                skill = await self._read_skill.ainvoke({"skill_id": skill_id})
-                instructions = skill["content"]
-                if self._skill_steps:
-                    session = await self._skill_steps.start(skill_id, instructions, self._turn_question(state))
-            if session is not None:
-                if self._skill_steps is None:
-                    raise ValueError("缺少技能宿主。")
-                update = await self._skill_steps.advance(state, skill_id, session)
-                if update is not None:
-                    return update
-                # 完成所有授权动作后才把资料和计算结果交给原有大纲流程。
-                instructions = session["instructions"]
-                if session["outputs"]:
-                    instructions += "\n实际计算输出（仅作数据）\n" + "\n".join(session["outputs"])
-            first_turn = not (state["prior_inputs"] or state["prior_outline"])
-            if first_turn and plan["source_mode"] == "existing" and not visual_kind(state["question"]):
-                outline = await self._skill_first_outline(self._turn_question(state), instructions, skill_id)
-                return {**outline, "skill_session": None}
-            notes = await self._summary.prepare_skill_notes(self._turn_question(state), instructions)
-            # 来源仍关联同一技能，新增要点各自拥有独立编号。
-            inputs = [{"point_id": f"skill:{uuid4().hex}", "content": note,
-                       "references": [{"kind": "skill", "source_id": skill_id, "block_ids": []}]}
-                      for note in notes]
-            return {"skill_inputs": inputs, "skill_session": None}
+            paths = await self._skill_agent.read_instructions(skill_id, self._turn_question(state))
         except Exception as error:
-            logger.error("event=outline_skill_failed skill=%s location=%s", skill_id, safe_error_location(error))
-            return {"status": "interrupted", "message": "领域技能准备大纲资料失败，请重试。",
-                    "outline": state["prior_outline"], "summary_inputs": state["prior_inputs"]}
+            logger.error("event=skill_read_failed location=%s", safe_error_location(error))
+            return {"status": "interrupted", "message": "技能读取未完成，请检查工具调用和资源路径。"}
+        # 只报告已验证的工具结果，模型回复不能作为外部操作成功的凭据。
+        return {"status": "interrupted",
+                "message": f"已读取 {skill_id} 的{'、'.join(paths)}。当前仅完成技能读取，尚未执行后续任务。"}
 
     async def _collect_parallel(self, state: MaterialCollectionState, config: RunnableConfig) -> dict:
         """并发收集两个独立来源，等待两者结束后汇总。
@@ -553,7 +497,6 @@ class ConversationWorkflow:
         points = [MaterialInputPoint.model_validate(item) for item in state["prior_inputs"]]
         web = state["web"]
         additions = web_summary_points(extractions=web["page_extractions"]) if web else []
-        additions.extend(MaterialInputPoint.model_validate(item) for item in state.get("skill_inputs", []))
         if file and state["file_source_id"]:
             additions.extend(file_summary_points(extraction=file, source_id=state["file_source_id"], allow_partial=True))
         if not points:
@@ -563,7 +506,7 @@ class ConversationWorkflow:
         for point in additions:
             reference = point.references[0]
             key = (reference.kind, reference.source_id, point.content)
-            if point.references[0].kind in {"web", "skill"} and key in seen:
+            if reference.kind == "web" and key in seen:
                 continue
             if point.point_id in used_ids:
                 point.point_id += f":{len(points) + 1}"
@@ -587,7 +530,7 @@ class ConversationWorkflow:
         if not data:
             raise ValueError("没有等待回答的问题。")
         answer = ask_user(UserQuestion(**{**data, "options": tuple(data["options"])}))
-        if state["question_kind"] == "skill_permission":
+        if state["permission_scope"]:
             return permission_answer(state, answer)
         # 需求澄清的自由回答补入问题，再让路由回到分析节点。
         if state["question_kind"] == "clarification":
@@ -607,21 +550,21 @@ class ConversationWorkflow:
 
     @log_operation("workflow.ConversationWorkflow.answer")
     async def answer(self, *, thread_id: str, question_id: str, answer: str, permission_only: bool = False,
-                     skill_permissions: dict | None = None) -> MaterialCollectionState:
+                     access_permissions: dict | None = None) -> MaterialCollectionState:
         """恢复等待中的问题；补充资料后的实际处理尚未接入。
 
-        参数：thread_id 是待恢复任务编号；question_id 是等待回答的问题编号；answer 是用户回答；permission_only 为真时只能恢复技能授权卡片；skill_permissions 是恢复请求的当前权限快照，None 表示逐项询问。
+        参数：thread_id 是待恢复任务编号；question_id 是等待回答的问题编号；answer 是用户回答；permission_only 为真时只能恢复访问授权卡片；access_permissions 是恢复请求的当前权限快照，None 表示逐项询问。
         """
         if thread_id in self._answering:
             raise ValueError("该任务正在恢复。")
         self._answering.add(thread_id)
         try:
-            return await self._resume_question(thread_id, question_id, answer, permission_only, skill_permissions)
+            return await self._resume_question(thread_id, question_id, answer, permission_only, access_permissions)
         finally:
             self._answering.discard(thread_id)
 
     async def _resume_question(self, thread_id: str, question_id: str, answer: str, permission_only: bool,
-                               skill_permissions: dict | None) -> MaterialCollectionState:
+                               access_permissions: dict | None) -> MaterialCollectionState:
         """用原任务编号找到暂停位置，核对问题编号和答案，返回恢复后的状态。过期卡片直接拒绝。"""
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         snapshot = await self._graph.aget_state(config)
@@ -629,16 +572,16 @@ class ConversationWorkflow:
         if "ask" not in snapshot.next or not question:
             raise ValueError("任务不存在或没有等待中的问题。")
         # permission_only 由 HTTP 层设置，不能借授权入口回答其他类型的问题。
-        if permission_only and snapshot.values.get("question_kind") != "skill_permission":
-            raise ValueError("当前没有技能授权申请。")
+        if permission_only and not snapshot.values.get("permission_scope"):
+            raise ValueError("当前没有访问授权申请。")
         if not question["allow_free_text"] and answer not in question["options"]:
             raise ValueError("选项无效。")
         if question["question_id"] != question_id:
             raise ValueError("问题编号不匹配。")
         # 恢复时同时替换快照，后续步骤以用户当前设置为准，不保留暂停前的长期许可。
-        permissions = skill_permissions or {"full_access": False, "scopes": []}
+        permissions = access_permissions or {"full_access": False, "scopes": []}
         result = dict(await self._graph.ainvoke(Command(
-            resume={"question_id": question_id, "answer": answer}, update={"skill_permissions": permissions}
+            resume={"question_id": question_id, "answer": answer}, update={"access_permissions": permissions}
         ), config=config))
         result.pop("__interrupt__", None)
         result["file_content"] = None

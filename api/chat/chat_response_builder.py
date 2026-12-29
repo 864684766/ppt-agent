@@ -14,19 +14,15 @@ def build_chat_response(*, submission: ChatSubmission, task_id: str, result: Mat
                                  url=page["final_url"], truncated=page["truncated"])
                for page in pages.values()]
     file = result.get("file") or {}
-    # 前端按宿主给出的类型展示权限卡片，不能根据模型生成的选项文字判断。
+    # 只有宿主生成的范围能触发授权，普通问题返回空范围。
     question = result.get("waiting_question")
     if question:
-        is_skill_permission = result.get("question_kind") == "skill_permission"
-        session = result.get("skill_session") or {}
-        question = {**question, "is_skill_permission": is_skill_permission,
-                    "permission_scope": session.get("scope") if is_skill_permission else None}
+        question = {**question, "permission_scope": result.get("permission_scope")}
     # 图状态使用可序列化字典；在HTTP边界统一校验嵌套对象、状态及枚举。
     return ChatReadResponse.model_validate({
         "task_id": task_id, "previous_task_id": submission.previous_task_id,
         "message": submission.message,
-        "status": result["status"], "notice": result["message"] + (
-            f" 计算报告已保存到 {result['skill_report']}" if result.get("skill_report") else ""), "analysis": result.get("analysis"),
+        "status": result["status"], "notice": result["message"], "analysis": result.get("analysis"),
         "summary": result.get("summary"), "outline": result.get("outline"), "outline_error": result.get("outline_error"),
         "summary_inputs": result.get("summary_inputs") or result.get("prior_inputs", []), "sources": sources,
         "file_sources": result.get("file_sources", {}),

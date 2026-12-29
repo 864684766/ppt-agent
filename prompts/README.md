@@ -26,9 +26,7 @@
 
 `materials/material_summary_retry.md` 由宿主单独读取并注入汇总助手。最终只生成文字汇总并遇到输出超限时，追加精简要求后重试一次。最终大纲模型失败而所需资料已就绪时，工作流可交付按提炼顺序编排的草稿，接口同时返回中断状态和失败分类。
 
-`materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序、JSON结构及格式恢复规则。技能匹配按 materials/outline_skill_choice.md 返回单个 skill_id，不追加完整 Schema。无需澄清时可省略 clarification，单来源顺序由程序补全；聊天运行时先尝试匹配技能，再按需使用该提示词。
-
-`materials/outline_skill_choice.md` 定义技能选择规则；技能目录和输出 Schema 由代码附加。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
+`materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序、JSON结构及格式恢复规则。同一次分析根据 skills 目录的编号、名称和用途选择一个 skill_id 或 null，直接回复和澄清不激活技能。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
 
 
 ### 追问与大纲页面操作
@@ -39,4 +37,4 @@
 指定页面追问时，搜索规划会收到已确认的页标题。最终大纲的页面条目编号与来源编号混淆时，模型最多重试一次，仍无效则报告中断。前端保留原页，显示失败和重试入口，并在大纲与对话中展示资料缺口或冲突。健康处置仍须核对适用对象和条件，模型判断不等于事实核验。
 
 
-materials/skill_plan.md 在选定技能并读取入口后用于提出资源、计算和保存申请。宿主重新验证申请，模型无权设置授权。request_analysis.md 通过 needs_calculation 区分按新数据计算和沿用已有要点。
+选中技能后，materials/skill_agent.md 引导模型从入口开始逐轮调用 read_skill_resource。每轮只依据已有说明和真实返回选择下一步。当前开放内置文本读取。

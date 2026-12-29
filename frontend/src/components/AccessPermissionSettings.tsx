@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, RotateCcw, ShieldCheck, ShieldAlert } from 'lucide-react'
 
-type SkillPermissionSettingsProps = {
-  fullAccess: boolean // 当前浏览器是否允许全部已支持的技能操作。
+type AccessPermissionSettingsProps = {
+  fullAccess: boolean // 当前浏览器是否允许联网与外部文件操作。
   scopeCount: number // 已单独记住的授权范围数量。
   busy: boolean // 请求进行中禁止修改权限，避免界面与本轮快照不一致。
   notice: string // 工作区返回的操作结果或存储失败提示。
@@ -11,7 +11,7 @@ type SkillPermissionSettingsProps = {
 }
 
 /** 输入框工具栏的权限入口；仅管理弹层开合，权限与持久化由工作区负责。 */
-export function SkillPermissionSettings({ fullAccess, scopeCount, busy, notice, onFullAccessChange, onReset }: SkillPermissionSettingsProps) {
+export function AccessPermissionSettings({ fullAccess, scopeCount, busy, notice, onFullAccessChange, onReset }: AccessPermissionSettingsProps) {
   const [open, setOpen] = useState(false)
   const container = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -46,17 +46,17 @@ export function SkillPermissionSettings({ fullAccess, scopeCount, busy, notice, 
     if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
   }}>
     <button ref={trigger} type="button" className={`permission-trigger${fullAccess ? ' is-full-access' : ''}`}
-      aria-label={`技能权限：${status}`} title={`技能权限：${status}`} aria-expanded={open}
+      aria-label={`访问权限：${status}`} title={`访问权限：${status}`} aria-expanded={open}
       aria-controls={open ? panelId : undefined} aria-haspopup="dialog" onClick={() => setOpen(value => !value)}>
       {fullAccess ? <ShieldAlert size={17} aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
     </button>
-    {open && <div id={panelId} className="permission-popover" role="dialog" aria-label="技能权限设置">
-      <div className="permission-menu-heading">技能操作如何批准？</div>
+    {open && <div id={panelId} className="permission-popover" role="dialog" aria-label="访问权限设置">
+      <div className="permission-menu-heading">联网与外部文件权限</div>
       {/* 只呈现后端真实支持的模式，不增加未实现的自动风险判断。 */}
       <div className="permission-mode-list" role="group" aria-label="批准方式">
         <button ref={firstOption} type="button" className="permission-mode" aria-pressed={!fullAccess}
           disabled={busy} onClick={() => { if (fullAccess) onFullAccessChange(false) }}>
-          <span><strong>按需批准</strong><small>未授权的操作执行前，先询问你</small></span>
+          <span><strong>按需批准</strong><small>未记住的操作先询问你</small></span>
           {!fullAccess && <Check size={16} aria-hidden="true" />}
         </button>
         <button type="button" className="permission-mode permission-mode-full" aria-pressed={fullAccess}
@@ -67,12 +67,12 @@ export function SkillPermissionSettings({ fullAccess, scopeCount, busy, notice, 
             trigger.current?.focus()
             onFullAccessChange(true)
           }}>
-          <span><strong>完全访问</strong><small>自动允许技能读取、计算和保存文件</small></span>
+          <span><strong>完全访问</strong><small>自动允许联网和外部文件操作</small></span>
           {fullAccess && <Check size={16} aria-hidden="true" />}
         </button>
       </div>
       <div className="permission-menu-footer"><span>本浏览器 · 已记住 {scopeCount} 项</span>
-        <button type="button" disabled={busy} onClick={onReset} title="清除全部技能授权，恢复逐项询问">
+        <button type="button" disabled={busy} onClick={onReset} title="清除全部访问授权，恢复逐项询问">
           <RotateCcw size={12} aria-hidden="true" />重置授权
         </button>
       </div>

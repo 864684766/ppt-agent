@@ -36,7 +36,7 @@ async def test_followup_then_extend():
     workflow = ConversationWorkflow(request_agent=planner, web_workflow=research,
                                     file_workflow=AsyncMock(), summary_agent=summary)
     first = await workflow.run(thread_id="a", question="介绍玻璃海，涠洲岛位于北海")
-    second = await workflow.run(thread_id="b", previous_task_id="a", question="详细介绍一下涠洲岛的玻璃海")
+    second = await workflow.run(thread_id="b", access_permissions={"scopes": ["network:web-research"]}, previous_task_id="a", question="详细介绍一下涠洲岛的玻璃海")
     assert second["status"] == "completed"
     assert "涠洲岛" in research.run.await_args.kwargs["question"]
     assert "只生成一张专题页" in summary.summarize.await_args.kwargs["question"]

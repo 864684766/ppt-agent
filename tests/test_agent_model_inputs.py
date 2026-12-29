@@ -7,7 +7,7 @@ import pytest
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from agents.web.web_research_agent import WebResearchAgent
-from models.materials.request_analysis import OutlineSkillChoice, RequestAnalysis
+from models.materials.request_analysis import RequestAnalysis
 from models.web.research_contract import SearchReview
 from models.web.web_research_summary import WebPageSelection
 from workflows.web.web_research_workflow.web_research_workflow import WebResearchWorkflow
@@ -57,17 +57,29 @@ async def test_web_requests_keep_sources_local():
 
 
 @pytest.mark.asyncio
-async def test_skill_selection_uses_resolved_topic():
-    """历史要点仅用于意图判断，技能匹配收到已确定的本轮主题。"""
+async def test_skill_selection_in_followup():
+    """续轮已有资料时也能一次选中技能，只给模型目录编号、名称与用途。"""
     model, catalog = Mock(), AsyncMock()
-    analyzer, selector = AsyncMock(), AsyncMock()
-    model.with_structured_output.side_effect = [analyzer, selector]
-    catalog.ainvoke.return_value = {"items": [{"skill_id": "travel", "description": "旅游规划"}]}
-    analyzer.ainvoke.return_value = RequestAnalysis(source_mode="web", topic="旅行")
-    selector.ainvoke.return_value = OutlineSkillChoice(skill_id="travel")
-    agent = RequestAnalysisAgent(model=model, prompt="", skill_prompt="", list_skills=catalog)
-    outcome = await agent.analyze(message="安排旅行", has_file=False, previous_points=("旧资料",))
+    analyzer = AsyncMock()
+    model.with_structured_output.return_value = analyzer
+    catalog.ainvoke.return_value = {"items": [
+        {"skill_id": "travel", "name": "guide", "description": "旅游规划", "version": "1"}]}
+    analyzer.ainvoke.return_value = RequestAnalysis(source_mode="existing", topic="旅行", skill_id="travel")
+    agent = RequestAnalysisAgent(model=model, prompt="", list_skills=catalog)
+    outcome = await agent.analyze(message="继续安排旅行", has_file=False, previous_points=("旧资料",))
     assert outcome.plan.skill_id == "travel"
-    assert "旧资料" in analyzer.ainvoke.await_args.args[0][1][1]
-    request = json.loads(selector.ainvoke.await_args.args[0][1][1])
-    assert request == {"message": "安排旅行", "本轮主题": "旅行", "本轮技能目录": {"travel": "旅游规划"}}
+    analyzer.ainvoke.assert_awaited_once()
+    catalog.ainvoke.assert_awaited_once_with({})
+    request = json.loads(analyzer.ainvoke.await_args.args[0][1][1])
+    assert request["previous_point_samples"] == ["旧资料"]
+    assert request["skills"] == {"travel": {"name": "guide", "description": "旅游规划"}}
+
+
+@pytest.mark.asyncio
+async def test_unknown_skill_rejected():
+    """目录为空时拒绝模型虚构的编号，不能进入读取或普通资料分支。"""
+    model = Mock()
+    model.with_structured_output.return_value.ainvoke = AsyncMock(
+        return_value=RequestAnalysis(source_mode="web", skill_id="missing"))
+    outcome = await RequestAnalysisAgent(model=model, prompt="").analyze(message="查航班", has_file=False)
+    assert outcome.plan is None and outcome.error_code == "invalid_plan"

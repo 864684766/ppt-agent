@@ -24,7 +24,7 @@ _MESSAGES = {
     "analyze": "正在分析需求。", "file": "正在读取并提炼文件。",
     "search": "正在分析问题并搜索网页。", "review": "正在检查搜索候选。",
     "read_webpage": "正在读取网页。", "extract": "正在提炼网页要点。",
-    "skill": "正在按所选领域技能准备大纲内容。",
+    "skill": "正在读取技能说明和相关资料。",
     "summarize": "正在汇总并检查资料。",
 }
 
@@ -66,7 +66,7 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                 try:
                     result = await workflow.answer(thread_id=task_id, question_id=submission.permission_id,
                                                    answer=submission.message, permission_only=True,
-                                                   skill_permissions=submission.skill_permissions.model_dump())
+                                                   access_permissions=submission.access_permissions.model_dump())
                 except ValueError:
                     await queue.put(("error", {"task_id": task_id, "code": "invalid_permission",
                                                "message": "授权已失效或选项不匹配，请检查最新卡片。"}))
@@ -76,7 +76,7 @@ async def stream_chat(request: Request, submission: ChatSubmission) -> AsyncIter
                     file_name=attachment.file_name if attachment else None,
                     file_content=attachment.content if attachment else None, callbacks=callbacks,
                     previous_task_id=submission.previous_task_id,
-                    skill_permissions=submission.skill_permissions.model_dump())
+                    access_permissions=submission.access_permissions.model_dump())
             response = build_chat_response(submission=submission, task_id=task_id, result=result)
             await queue.put(("result", response.model_dump(mode="json")))
         except PreviousMaterialTaskNotFound:

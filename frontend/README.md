@@ -18,11 +18,11 @@ node --test tests/client.test.mjs tests/mergeOutline.test.mjs
 
 ## 使用与限制
 
-技能权限入口位于聊天输入框工具栏、附件按钮左侧，以 30px 盾牌按钮呈现。点击后向上展开紧凑菜单，选择按需批准或完全访问，当前模式显示勾选；完全访问使用暖橙色图标，开启前仍需确认。按需批准继续使用已记住的单项授权，重置授权才清除全部许可。处理请求期间允许查看但禁止修改；设置仅保存在当前浏览器。菜单支持点击外部、Esc 关闭及 Tab 移出关闭，Esc 返回入口焦点；窄屏限制菜单宽度，短窗口允许内部滚动，并适配减少动态效果。展示组件位于 `src/components/SkillPermissionSettings.tsx`，由 `ChatComposer` 的 `permissionControl` 插槽放置，状态和存储操作仍由 `ChatWorkspace` 管理。
+访问权限入口位于聊天输入框工具栏、附件按钮左侧，以 30px 盾牌按钮呈现。点击后向上展开紧凑菜单，选择按需批准或完全访问，当前模式显示勾选；完全访问使用暖橙色图标，开启前仍需确认。按需批准继续使用已记住的单项授权，重置授权才清除全部许可。处理请求期间允许查看但禁止修改；设置仅保存在当前浏览器。菜单支持点击外部、Esc 关闭及 Tab 移出关闭，Esc 返回入口焦点；窄屏限制菜单宽度，短窗口允许内部滚动，并适配减少动态效果。展示组件位于 `src/components/AccessPermissionSettings.tsx`，由 `ChatComposer` 的 `permissionControl` 插槽放置，状态和存储操作仍由 `ChatWorkspace` 管理。
 
-本次输入框权限菜单调整验证：`npm run build` 通过；本机 Node.js 22.12 运行 TypeScript 测试需使用 `node --experimental-strip-types --test tests/skillPermissions.test.mjs`，2 项通过。此前浏览器预览访问未获授权，本次未再次访问；实际菜单展开、关闭、窄屏与键盘操作仍待人工验收。
+本次输入框权限菜单调整验证：`npm run build` 通过；本机 Node.js 22.12 运行 TypeScript 测试需使用 `node --experimental-strip-types --test tests/accessPermissions.test.mjs`，2 项通过。此前浏览器预览访问未获授权，本次未再次访问；实际菜单展开、关闭、窄屏与键盘操作仍待人工验收。
 
-开启完全访问改用 `src/components/FullAccessDialog.tsx` 页面内确认弹窗，替换浏览器 `window.confirm`。弹窗按读取参考资料、执行已审核计算、保存结果文件分组说明能力；只在点击“确认开启”后保存权限。取消或 Esc 关闭不修改授权；保存失败保留弹窗并显示错误。HTML `dialog.showModal()` 提供背景禁用和焦点约束，初始焦点在取消按钮，退出后返回盾牌入口；视口较小时弹窗内部滚动。该次调整构建与 2 项既有权限测试通过，实际弹窗视觉、Tab/Esc、取消、确认及存储失败交互仍待浏览器人工验收；既有测试不覆盖这些弹窗交互。
+开启完全访问改用 `src/components/FullAccessDialog.tsx` 页面内确认弹窗，替换浏览器 `window.confirm`。弹窗说明联网检索及外部文件的读取、新建、修改、删除权限。当前尚无外部文件执行入口。表单提交 access_permissions，授权卡片只依据非空 permission_scope 识别。内置参考文本免询问。命中技能后，当前阶段在 notice 中展示读取结果并停止，不生成大纲。新版使用 ppt-agent.access-permissions.v3，旧授权不自动扩展到新版范围。授权卡片的 permissionError 仅在本地记录保存失败时显示；只在点击“确认开启”后保存权限。取消或 Esc 关闭不修改授权；保存失败保留弹窗并显示错误。HTML `dialog.showModal()` 提供背景禁用和焦点约束，初始焦点在取消按钮，退出后返回盾牌入口；视口较小时弹窗内部滚动。构建与 9 项前端测试通过，实际弹窗视觉、Tab/Esc、取消、确认及存储失败交互仍待浏览器人工验收；既有测试不覆盖这些弹窗交互。
 
 输入非空消息，可选一个 txt、md、pdf、doc、docx、xlsx 或 pptx 附件。模板可选，列表从对象存储读取所有分页；模板选择保存在前端，后续制作阶段再使用对应的 object_key。存储访问失败时显示错误并可重试，不使用演示模板。缩略图为占位图。
 

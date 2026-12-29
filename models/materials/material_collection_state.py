@@ -2,7 +2,6 @@
 
 from typing import Any, TypedDict
 
-from models.skills.skill_plan import SkillSession
 from models.web.research_report import ResearchReport
 
 
@@ -38,12 +37,11 @@ class MaterialCollectionState(TypedDict):
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
     file_sources: dict[str, str]  # 累计文件来源编号与文件名，用于区分多个附件的块编号。
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。
-    allow_web: bool | None  # False明确禁止联网；None由需求分析判断。
+    allow_web: bool | None  # False 禁止检索，True 已授权，None 由本轮快照决定。
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
-    question_kind: str | None  # clarification 澄清、materials 资料不足、skill_permission 技能授权。
-    skill_session: SkillSession | None  # 本轮待执行计划，未规划或处理完成时为空。
-    skill_permissions: dict[str, Any]  # 当前请求提交的权限快照，恢复时替换，不从上一轮继承。
-    skill_report: str | None  # 本轮已保存的报告相对路径，未写入时为空。
+    question_kind: str | None  # clarification 澄清、materials 资料不足。授权问题由 permission_scope 判断时为空。
+    permission_scope: str | None  # 待回答或刚批准的操作范围，消费或拒绝后清空。
+    access_permissions: dict[str, Any]  # 当前请求提交的权限快照，恢复时替换，不从上一轮继承。
     use_current: bool  # 用户已明确选择现有资料时为True；允许在资料不足时形成大纲。
     file_name: str | None  # 可选附件文件名；没有附件时为None。
     file_content: bytes | None  # 附件字节，仅内存；不写日志或对外返回。
@@ -51,7 +49,6 @@ class MaterialCollectionState(TypedDict):
     web: dict[str, Any] | None  # 网页流程结果，包含提炼要点和报告。
     file: dict[str, Any] | None  # 单文件提炼结果；没有附件时为None。
     summary: dict[str, Any] | None  # 通用汇总；无要点或失败时为None。
-    skill_inputs: list[dict[str, Any]]  # 本轮根据技能说明组织的要点及引用，供汇总节点与既有要点合并。
     summary_inputs: list[dict[str, Any]]  # 汇总输入及来源，供还原引用。
     outline: dict[str, Any] | None  # 生成成功的分页大纲；未生成或失败时为None。
     outline_error: str | None  # 最终汇总及大纲生成失败的安全分类；未失败时为None。

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { FileText, Sparkles } from 'lucide-react'
 import { streamChat } from '../api/client'
-import { clearSkillPermissions, readSkillPermissions, rememberSkillPermission, saveSkillPermissions } from '../lib/skillPermissions'
+import { clearAccessPermissions, readAccessPermissions, rememberAccessPermission, saveAccessPermissions } from '../lib/accessPermissions'
 import type { ChatResult, Outline, Question, Template } from '../api/contracts'
 import { ChatComposer } from './ChatComposer'
 import { OutlinePanel } from './OutlinePanel'
 import { ProcessCard } from './ProcessCard'
-import { SkillPermissionSettings } from './SkillPermissionSettings'
+import { AccessPermissionSettings } from './AccessPermissionSettings'
 import { FullAccessDialog } from './FullAccessDialog'
 import { mergeOutline } from '../lib/mergeOutline'
 
 type RequestInput = { message: string; file: File | null; previousTaskId: string | null; permissionId?: string }
-type Turn = { id: number; input: RequestInput; progress: string[]; thinking: { runId: string; chunks: string[] }[]; result: ChatResult | null; error: string; running: boolean }
+// permissionError 仅用于对应授权卡片的存储失败提示，不触发整轮重试。
+type Turn = { permissionError?: string; id: number; input: RequestInput; progress: string[]; thinking: { runId: string; chunks: string[] }[]; result: ChatResult | null; error: string; running: boolean }
 /** question 来自后端的 waiting_question。卡片展示追问，用户通过底部输入框提交文字或附件。 */
 function QuestionCard({ question, disabled, onChoose }: {
   question: Question
@@ -19,8 +20,8 @@ function QuestionCard({ question, disabled, onChoose }: {
   onChoose: (answer: string) => void
 }) {
   // 后端把授权问题标成仅选项，普通澄清即使使用相同文字也不会提交权限。
-  const permission = question.is_skill_permission
-  return <div className="question-card"><div className="question-title"><strong>{permission ? '技能权限确认' : '需要你的想法'}</strong></div><p>{question.question}</p>
+  const permission = Boolean(question.permission_scope)
+  return <div className="question-card"><div className="question-title"><strong>{permission ? '访问权限确认' : '需要你的想法'}</strong></div><p>{question.question}</p>
     {(permission || question.allow_free_text) && <div className="question-options">{question.options.map(option =>
       <button key={option} type="button" disabled={disabled} onClick={() => onChoose(option)}>{option}</button>
     )}</div>}
@@ -50,7 +51,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   const [notice, setNotice] = useState('')
   const [previousTaskId, setPreviousTaskId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [permissions, setPermissions] = useState(readSkillPermissions)
+  const [permissions, setPermissions] = useState(readAccessPermissions)
   const [permissionNotice, setPermissionNotice] = useState('')
   // 仅用户点击弹窗确认后才持久化授权；存储失败时留在弹窗内显示错误。
   const [confirmFullAccess, setConfirmFullAccess] = useState(false)
@@ -171,8 +172,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
   /** 保存已确认的模式；成功后关闭弹窗，失败保留原权限并展示存储错误。 */
   function saveFullAccess(enabled: boolean) {
     if (busy) return
-    const next = { ...readSkillPermissions(), fullAccess: enabled }
-    if (!saveSkillPermissions(next)) {
+    const next = { ...readAccessPermissions(), fullAccess: enabled }
+    if (!saveAccessPermissions(next)) {
       const message = '浏览器无法保存权限设置，请检查本地存储后重试。'
       setPermissionNotice(message)
       setPermissionSaveError(message)
@@ -181,13 +182,13 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     setPermissions(next)
     setConfirmFullAccess(false)
     setPermissionSaveError('')
-    setPermissionNotice(enabled ? '完全访问已开启，技能操作将自动授权。' : '完全访问已关闭，已单独允许的操作仍会自动授权。')
+    setPermissionNotice(enabled ? '完全访问已开启，联网和外部文件操作将自动授权。' : '完全访问已关闭，已单独允许的操作仍会自动授权。')
   }
 
   function resetPermissions() {
-    if (!clearSkillPermissions()) { setPermissionNotice('浏览器无法清除权限设置。'); return }
-    setPermissions(readSkillPermissions())
-    setPermissionNotice('已清除全部技能授权，后续操作将重新询问。')
+    if (!clearAccessPermissions()) { setPermissionNotice('浏览器无法清除权限设置。'); return }
+    setPermissions(readAccessPermissions())
+    setPermissionNotice('已清除全部访问授权，后续操作将重新询问。')
   }
 
   return <main className="chat-panel"><header className="chat-header"><div className="breadcrumb"><span>工作空间</span><span>/</span><strong>新的演示文稿</strong></div><div className="header-right"><div className="view-switch" aria-label="工作区视图"><button type="button" className={view === 'chat' ? 'active' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button><button disabled={!outline} type="button" className={view === 'outline' ? 'active' : ''} aria-pressed={view === 'outline'} onClick={() => setView('outline')}>大纲</button></div></div></header>
@@ -201,23 +202,27 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
             const questionTaskId = turn.result?.task_id
             if (!questionTaskId || questionTaskId !== previousTaskId || busy) return
             const question = turn.result?.waiting_question
-            if (question?.is_skill_permission) {
-              if (option === '始终允许' && (!question.permission_scope || !rememberSkillPermission(question.permission_scope))) {
-                window.alert('浏览器无法保存此权限，请检查本地存储或选择允许一次。')
+            if (question?.permission_scope) {
+              // 先验证当前卡片再保存。失败时留在卡片旁提示，允许改选一次。
+              if (option === '始终允许' && !rememberAccessPermission(question.permission_scope)) {
+                setTurns(current => current.map(item => item.id === turn.id
+                  ? { ...item, permissionError: '无法记住此授权，请检查浏览器存储或选择允许一次。' } : item))
                 return
               }
-              setPermissions(readSkillPermissions())
+              setPermissionNotice('')
+              setPermissions(readAccessPermissions())
               // 授权恢复的是原任务，保留草稿附件供下一次普通消息使用。
               void run({ message: option === '始终允许' ? '允许一次' : option, file: null, previousTaskId: questionTaskId, permissionId: question.question_id })
               return
             }
             setFile(null)
             void run({ message: option, file, previousTaskId: questionTaskId })
-          }} />}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.input.permissionId && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
+          }} />}{turn.permissionError && turns.at(-1)?.id === turn.id &&
+            <p className="result-warning" role="alert">{turn.permissionError}</p>}</>}{turn.error && <p className="result-warning" role="alert">{turn.error}</p>}{!turn.running && !turn.input.permissionId && (turn.error || turn.result?.status === 'interrupted') && <button type="button" className="retry-button" disabled={busy} onClick={() => void run(turn.input)}>重试</button>}
       </div></div></div>)}</div></div></div>
     {view === 'outline' && outline && <OutlinePanel changes={changes} outline={outline} draft={draft} busy={busy} notice={notice} onChange={editOutline} />}
     <ChatComposer text={text} file={file} onText={setText} onFile={setFile} onSubmit={send}
-      permissionControl={<SkillPermissionSettings fullAccess={permissions.fullAccess} scopeCount={permissions.scopes.length}
+      permissionControl={<AccessPermissionSettings fullAccess={permissions.fullAccess} scopeCount={permissions.scopes.length}
         busy={busy} notice={permissionNotice} onFullAccessChange={changeFullAccess} onReset={resetPermissions} />}
       placeholder="说说你的想法，或者继续补充资料…" busy={busy}
       onStop={() => controller.current?.abort()} templateName={selected?.file_name} />
