@@ -1,7 +1,7 @@
 """集中读取配置；系统环境变量优先于项目根目录的 .env 文件。"""
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from urllib.parse import urlsplit
@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env",
+        # 后列文件覆盖前面的同名配置，系统环境变量优先于两个文件。
+        env_file=(PROJECT_ROOT / "config/skill_labels.env", PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         str_strip_whitespace=True,
@@ -137,6 +138,14 @@ class Settings(BaseSettings):
         return value
 
     web_search_timeout_seconds: float = Field(default=30, gt=0, le=120)
+
+    # 仅统计一次技能激活中的模型请求，不计主 Agent 和工具调用。
+    skill_max_model_calls: int = Field(default=0, ge=0, description=(
+        "每次 SkillAgent 决策的模型调用上限，包含最终提议。默认 0 不限次数，不限制文件数量。"))
+
+    # 仅改变技能操作的展示名称，不影响模型工具、操作类型或权限检查。
+    skill_action_labels: dict[str, Annotated[str, Field(min_length=1, max_length=48)]] = Field(
+        default_factory=dict, description="技能提议的操作名称映射。默认名称取自 config/skill_labels.env，映射缺项时显示英文标识。")
 
     # 网页资料收集默认值；由宿主传入工作流，单次调用可覆盖。
     research_target_source_count: int = Field(default=5, ge=1, le=20, description="开放搜索收集目标，默认5，范围1至20；聊天有可用要点即可编排大纲。")

@@ -121,7 +121,7 @@ LocalSkillCatalog扫描项目根目录skills/，parse_skill_metadata创建SkillS
 
 ## 技能完整读取（2026-11-04）
 
-ReadSkillInput 由运行时校验 skill_id 和可选 resource_path（默认 SKILL.md）；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。入口含 YAML 头部，附属文件按需读取 references 或 templates 内最多 64 KiB 的 Markdown 或纯文本，不执行脚本；无新内部结果实体、缓存或状态。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
+ReadSkillInput 由运行时校验 skill_id 和可选 resource_path（默认 SKILL.md）；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。入口含 YAML 头部，附属文件按需读取 references、templates 文本和 scripts 源码，最多 64 KiB，不执行脚本。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
 
 ## 模板结构数据流（2026-11-04）
 
@@ -244,7 +244,9 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 
 
-RequestAnalysisResult 由 RequestAnalysisAgent 生成，工作流和聊天接口使用。status 为 completed 时有 plan，skill_loaded 表示已读取入口，failed 表示失败，后两种 plan 为 null。入口读取失败的 error_code 为 skill_read_failed。正文和工具调用不写入图状态。
+RequestAnalysisResult 由需求分析 Agent 或对话工作流生成，聊天接口使用。completed 携带 plan，skill_decided 表示技能已决策，failed 表示失败，后两种 plan 为 null。入口读取失败为 skill_read_failed，显式模型预算耗尽为 skill_call_limit，其他决策失败为 skill_decision_failed。
+
+[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters），每个 SkillParameter 描述 label、required、quote 和 tokens。SkillAgent 核对用户原话，缺必填时返回问题，否则工作流只提取类别生成提示。任务快照、技能正文、工具消息和提议参数均不写入图状态。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 

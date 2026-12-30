@@ -10,6 +10,8 @@ from langchain_core.tools import BaseTool, ToolException
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation, safe_error_location
+from models.skills.skill_decision import SkillActivation
+from models.skills.read_skill_contract import ReadSkillOutput
 from models.materials.request_analysis import RequestAnalysis, RequestAnalysisResult
 
 logger = logging.getLogger(__name__)
@@ -55,46 +57,46 @@ class RequestAnalysisAgent:
         schema = json.dumps(RequestAnalysis.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
         self._prompt = f"{prompt.strip()}\n未调用工具时，按以下 JSON Schema 返回一个对象：\n{schema}"
 
-    async def _load_skill(self, call: ToolCall, skills: dict[str, dict[str, str]]) -> RequestAnalysisResult:
-        """核对单个工具请求和本轮目录，读取入口即停止。非法参数或读取失败由 analyze 分类。"""
+    async def _load_skill(self, call: ToolCall, skills: dict[str, dict[str, str]]) -> ReadSkillOutput:
+        """核对单个工具请求和本轮目录，只返回实际读取的入口。非法参数或读取失败由 analyze 分类。"""
         arguments = call["args"]
         skill_id = arguments.get("skill_id")
         if call["name"] != self._read_skill.name or not isinstance(skill_id, str) or skill_id not in skills:
             raise ValueError("未知工具或技能编号。")
-        # 当前阶段只接受入口。检查通过后才把原始参数交给工具自身的 Schema 校验。
+        # 主 Agent 只接受入口。检查通过后才把原始参数交给工具自身的 Schema 校验。
         if arguments.get("resource_path", "SKILL.md") != "SKILL.md":
-            raise ValueError("当前只允许读取 SKILL.md。")
-        entry = await self._read_skill.ainvoke(arguments)
-        # 正文只在本次工具返回中可见，不写入图状态，也不发送第二次模型请求。
-        return RequestAnalysisResult(status="skill_loaded", plan=None, error_code=None,
-            message=f"已读取 {entry['skill_id']} 的 {entry['resource_path']}。当前仅完成技能读取，尚未执行后续任务。")
+            raise ValueError("主 Agent 只允许读取 SKILL.md。")
+        # 仅区分追踪记录的阶段，模型看到的工具名仍为 read_skill。
+        return await self._read_skill.ainvoke(arguments, config={"run_name": "read_skill.entry"})
 
     @log_operation("agent.RequestAnalysisAgent.analyze")
     async def analyze(self, *, message: str, has_file: bool, allow_web: bool | None = None,
-                      previous_points: tuple[str, ...] = ()) -> RequestAnalysisResult:
+                      previous_points: tuple[str, ...] = ()) -> RequestAnalysisResult | SkillActivation:
         """分析用户消息和附件事实；allow_web=False是调用方明确禁止联网的约束。
 
-        技能入口读取后返回 skill_loaded；普通计划返回 completed。失败返回安全分类，取消向上传递。
+        技能入口读取后返回本轮任务与入口快照；普通计划返回 completed。失败返回安全分类，取消向上传递。
         """
         if not isinstance(message, str) or not message.strip() or type(has_file) is not bool or (allow_web is not None and type(allow_web) is not bool):
             return RequestAnalysisResult(status="failed", plan=None, error_code="invalid_input", message="需求分析输入无效，请检查消息和资料选项。")
-        payload = {"message": message, "has_file": has_file, "allow_web": allow_web,
+        task: dict[str, object] = {"message": message, "has_file": has_file, "allow_web": allow_web,
                    "previous_point_count": len(previous_points), "previous_point_samples": [p[:300] for p in previous_points[:8]]}
         # 主题会影响后续搜索。提供本地日期作为解释相对年份的依据，保留原话供引用核对。
-        payload["current_date"] = date.today().isoformat()
+        task["current_date"] = date.today().isoformat()
         try:
             # 目录编号可能与技能名不同。只发送选择所需的元数据。
             listing = await self._list_skills.ainvoke({})
             skills = {item["skill_id"]: {"name": item["name"], "description": item["description"]}
                       for item in listing["items"]}
-            payload["skills"] = skills
+            # 目录只用于主模型选择，避免将其他技能重复发送给技能模型。
+            payload = {**task, "skills": skills}
             request = ("human", json.dumps(payload, ensure_ascii=False))
             reply = await self._model.ainvoke([("system", self._prompt), request])
             # 执行前先检查整批调用，禁止多个请求导致部分读取或同时进入其他流程。
             if not isinstance(reply, AIMessage) or reply.invalid_tool_calls or len(reply.tool_calls) > 1:
                 raise ValueError("模型返回了无效的工具请求。")
             if reply.tool_calls:
-                return await self._load_skill(reply.tool_calls[0], skills)
+                entry = await self._load_skill(reply.tool_calls[0], skills)
+                return SkillActivation(task=task, entry=entry)
 
             # 没有工具请求时仅解析一次普通计划，继续使用原有对话、澄清和资料分流。
             result = RequestAnalysis.model_validate_json(reply.text)

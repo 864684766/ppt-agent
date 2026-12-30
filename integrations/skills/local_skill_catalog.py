@@ -44,7 +44,9 @@ class LocalSkillCatalog:
             try:
                 if path.is_symlink() or not path.resolve().is_relative_to(self._directory):
                     raise ValueError("SKILL.md不是目录内的普通文件。")
-                header = read_skill_header(path)
+                # 发现只读有界头部，不加载完整技能。
+                with path.open("rb") as stream:
+                    header = read_skill_header(stream)
                 items.append(parse_skill_metadata(header, skill_id=folder.name))
             except (OSError, UnicodeError):
                 logger.warning("跳过技能 %r：SKILL.md缺失、不可读或不是UTF-8文本。", folder.name)

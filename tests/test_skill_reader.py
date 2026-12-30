@@ -67,3 +67,27 @@ def test_read_skill_output(tmp_path: Path, path: str | None) -> None:
     expected = path or "SKILL.md"
     assert output == {"skill_id": "demo-skill", "resource_path": expected,
                       "content": (tmp_path / "demo-skill" / expected).read_text(encoding="utf-8")}
+
+
+def test_entry_opened_once_and_revalidated_on_change(tmp_path, monkeypatch):
+    """入口完整读取后，附属文件不再打开同一入口；修改入口后必须重新检查头部。"""
+    _make_skill(tmp_path)
+    entry = tmp_path / "demo-skill" / "SKILL.md"
+    reader = LocalSkillReader(directory=tmp_path)
+    opened = []
+    original_open = Path.open
+
+    def track_open(path, mode="r", *args, **kwargs):
+        """只记录入口读取，实际读写仍交给临时目录中的文件。"""
+        if path == entry and "r" in mode:
+            opened.append(path)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_open)
+    reader.read(skill_id="demo-skill")
+    reader.read(skill_id="demo-skill", resource_path="references/FORMULAS.md")
+    assert opened == [entry]
+    entry.write_text("已失效", encoding="utf8")
+    with pytest.raises(SkillReadError):
+        reader.read(skill_id="demo-skill", resource_path="references/FORMULAS.md")
+    assert len(opened) == 2

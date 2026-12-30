@@ -18,7 +18,7 @@ class ReadSkillInput(BaseModel):
     ))
     resource_path: str = Field(
         default="SKILL.md", min_length=1, max_length=240,
-        description="省略时读取 SKILL.md。附属文件填写技能说明明确引用的相对路径，限 references 或 templates 下的 .md、.txt，例如 references/search-flight.md。",
+        description="省略时读取 SKILL.md。附属文件填写技能说明明确引用的相对路径，限 references 或 templates 的 .md、.txt 及 scripts 的 .py、.js、.mjs、.ts、.ps1、.sh 源码，例如 references/search-flight.md。",
     )
 
     # 工具输入与独立磁盘调用共用同一套相对路径规则。

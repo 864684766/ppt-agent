@@ -11,6 +11,7 @@ from agents.web.web_research_agent import WebResearchAgent
 from agents.materials.material_summary_agent import MaterialSummaryAgent
 from agents.materials.file_extraction_agent import FileExtractionAgent
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
+from agents.materials.skill_agent import SkillAgent
 from config.settings import PROJECT_ROOT, Settings
 from domain.documents.document_file_reader import DocumentFileReader
 from integrations.documents.document_reader_registry import create_document_readers
@@ -76,16 +77,23 @@ class MaterialAgentRuntime:
 
     def _initialize_agents(
         self, model: BaseChatModel, search_tool: BaseTool,
-    ) -> tuple[RequestAnalysisAgent, WebResearchAgent, FileExtractionAgent, MaterialSummaryAgent]:
-        """依次创建意图分析、网页研究、文件提炼和资料汇总 Agent。"""
+    ) -> tuple[RequestAnalysisAgent, SkillAgent, WebResearchAgent, FileExtractionAgent, MaterialSummaryAgent]:
+        """依次创建意图分析、技能决策、网页研究、文件提炼和资料汇总 Agent。"""
         prompt_directory = PROJECT_ROOT / "prompts"
 
         # 只创建对象：调用 analyze 时才会分析需求或读取技能目录。
+        read_skill = create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills"))
         request_agent = RequestAnalysisAgent(
             model=model,
             prompt=(prompt_directory / "materials/request_analysis.md").read_text(encoding="utf-8"),
-            read_skill=create_read_skill_tool(reader=LocalSkillReader(directory=PROJECT_ROOT / "skills")),
+            read_skill=read_skill,
             list_skills=create_list_skills_tool(catalog=LocalSkillCatalog(directory=PROJECT_ROOT / "skills")),
+        )
+        # 两个 Agent 共享只读能力，但分别绑定自己的工具集合和提示词。
+        skill_agent = SkillAgent(
+            model=model, read_skill=read_skill,
+            max_model_calls=self._settings.skill_max_model_calls,
+            prompt=(prompt_directory / "materials/skill_agent.md").read_text(encoding="utf-8"),
         )
         # 同一个网页研究 Agent 分别执行搜索、候选检查和正文提炼。
         web_agent = WebResearchAgent(
@@ -108,7 +116,7 @@ class MaterialAgentRuntime:
             output_tokens=self._settings.llm_max_tokens,
             batch_concurrency=self._settings.material_summary_concurrency,
         )
-        return request_agent, web_agent, file_agent, summary_agent
+        return request_agent, skill_agent, web_agent, file_agent, summary_agent
 
     def _create_file_reader(self) -> DocumentFileReader:
         """组装格式读取器和大小限制；此时不读取文件或加载 OCR 模型。"""
@@ -146,8 +154,8 @@ class MaterialAgentRuntime:
         )
         search_tool, fetch_tool = web_tools(settings, search_http, page_http)
 
-        # 先创建四个 Agent，再将它们交给负责决定执行顺序的工作流。
-        request_agent, web_agent, file_agent, summary_agent = self._initialize_agents(model, search_tool)
+        # 先创建各个 Agent，再将它们交给负责决定执行顺序的工作流。
+        request_agent, skill_agent, web_agent, file_agent, summary_agent = self._initialize_agents(model, search_tool)
         web_research_workflow = WebResearchWorkflow(
             web_agent=web_agent,
             fetch_tool=fetch_tool,
@@ -161,6 +169,8 @@ class MaterialAgentRuntime:
         file_workflow = MaterialCollectionWorkflow(file_agent=file_agent)
         conversation_workflow = ConversationWorkflow(
             request_agent=request_agent,
+            skill_agent=skill_agent,
+            skill_action_labels=settings.skill_action_labels,
             web_workflow=web_research_workflow,
             file_workflow=file_workflow,
             summary_agent=summary_agent,

@@ -64,9 +64,9 @@ class RequestAnalysis(BaseModel):
 
 
 class RequestAnalysisResult(BaseModel):
-    """分析调用的内部结果；失败时无计划，不能继续执行资料分支。"""
+    """对话分析结果，技能决策和失败均无普通资料计划。"""
 
-    status: Literal["completed", "skill_loaded", "failed"] = Field(description="completed 表示计划有效，skill_loaded 表示仅已读取技能入口，failed 表示分析或读取失败。")
-    plan: RequestAnalysis | None = Field(description="仅 completed 携带资料计划，技能读取和失败时为 null。")
-    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "analysis_failed"] | None = Field(description="失败分类，skill_read_failed 表示入口读取失败，成功时为 null。")
+    status: Literal["completed", "skill_decided", "failed"] = Field(description="completed 表示计划有效，skill_decided 表示技能已提出决策，外部操作未执行，failed 表示分析或读取失败。")
+    plan: RequestAnalysis | None = Field(description="仅 completed 携带资料计划，技能决策和失败时为 null。")
+    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "skill_call_limit", "skill_decision_failed", "analysis_failed"] | None = Field(description="失败分类，skill_read_failed 表示入口读取失败，skill_call_limit 表示已用完技能模型预算，skill_decision_failed 表示其他技能决策失败，成功时为 null。")
     message: str = Field(min_length=1, description="安全中文提示，不包含原始异常或用户数据。")

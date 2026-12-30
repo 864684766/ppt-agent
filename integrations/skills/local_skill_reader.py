@@ -1,6 +1,7 @@
 """从宿主绑定的本地技能目录读取入口或附属文本。"""
 
 import logging
+from io import BytesIO
 from pathlib import Path
 
 from validators.skills.resource_path_validator import validate_resource_path
@@ -20,6 +21,8 @@ class LocalSkillReader:
     def __init__(self, *, directory: Path) -> None:
         """保存技能根目录；真正读取发生在read调用时。"""
         self._directory = directory.resolve()
+        # 只记住最近通过校验的入口文件标识，不缓存正文、用户内容或访问权限。
+        self._validated_entry: tuple[Path, int, int, int, int] | None = None
 
     @log_operation("skills.LocalSkillReader.read")
     def read(self, *, skill_id: str, resource_path: str = "SKILL.md") -> str:
@@ -33,14 +36,23 @@ class LocalSkillReader:
             # 复用发现工具的头部规则，普通目录不能伪装成已登记技能。
             entry = skill_folder / "SKILL.md"
             self._validate_no_symlink(entry, skill_folder)
-            parse_skill_metadata(read_skill_header(entry), skill_id=skill_id)
             validate_resource_path(resource_path)
-            # 入口保持完整，附属文件单独限长，避免参考资料挤占上下文。
+            info = entry.stat()
+            identity = (entry, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             if resource_path == "SKILL.md":
-                content = entry.read_text(encoding="utf-8-sig")
+                # 同一次磁盘读取同时提供头部和正文，保留原先的换行规范化行为。
+                raw = entry.read_bytes()
+                parse_skill_metadata(read_skill_header(BytesIO(raw)), skill_id=skill_id)
+                content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+                self._validated_entry = identity
             else:
+                # 只有同一未变更入口才复用校验。独立读取、切换技能或文件变化时重验。
+                if identity != self._validated_entry:
+                    with entry.open("rb") as stream:
+                        parse_skill_metadata(read_skill_header(stream), skill_id=skill_id)
                 content = self._read_resource(skill_folder, resource_path)
-            logger.info("event=skill_read_result content_chars=%s", len(content))
+            logger.info("event=skill_read_result kind=%s content_chars=%s",
+                        resource_path.split("/")[0], len(content))
             return content
         except (OSError, UnicodeError):
             reason = "技能资源不存在、不可读或不是UTF-8文本。"

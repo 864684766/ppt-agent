@@ -1,0 +1,67 @@
+"""技能阶段的内部交接数据和模型决策，不是可直接执行的命令。"""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from models.skills.read_skill_contract import ReadSkillOutput
+
+
+@dataclass(frozen=True)
+class SkillActivation:
+    """主 Agent 交给 SkillAgent 的本轮快照，仅在技能决策与参数追问期间使用。"""
+
+    # 不含技能目录的原始任务，包括消息、来源限制、日期和历史摘录。
+    task: dict[str, object]
+    # 已核对目录、实际读取的 SKILL.md，正文不进入检查点和 HTTP 响应。
+    entry: ReadSkillOutput
+    # 本次决策已读附属文件，追问时由工作流短暂保留，恢复前复制。
+    references: dict[str, str] = field(default_factory=dict)
+    # 仅包含用户输入，排除助手提问和参考资料，供条件原文核对。
+    user_inputs: tuple[str, ...] = ()
+
+
+class SkillParameter(BaseModel):
+    """一个用户条件。必填项逐项列出，即使未知也要保留；未提供的选填项省略。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    label: str = Field(min_length=1, max_length=80, description="用户能理解的中文参数名称，如酒店目的地，不含参数值。")
+    required: bool = Field(description="按已读技能对当前操作的说明判断，必填为 true，选填为 false。")
+    quote: str = Field(default="", description="支持此条件的连续用户原话，来自 user_inputs。必填值未知时留空。")
+    tokens: list[str] = Field(default_factory=list, max_length=64, description=(
+        "该条件完整的非敏感参数片段，如 ['--dest-name','杭州'] 或 ['city=杭州']，必填值未知时留空。"))
+
+
+class SkillNextAction(BaseModel):
+    """只提交下一项操作的提议，立即停止。不会运行命令、发送请求或授予权限。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    operation: Literal["script", "command", "api", "mcp", "read", "create", "modify", "delete", "finish"] = Field(
+        description="script 为技能脚本，command 为本机命令，api 为网络请求，mcp 为服务工具，read/create/modify/delete 为外部文件操作，finish 表示无需外部操作。")
+    target: str = Field(default="", max_length=1024, description=(
+        "下一步目标，例如已读脚本相对路径、程序名、接口地址、MCP 工具名或文件路径。禁止填写密钥及敏感查询参数。finish 时省略。"))
+    subcommand: str = Field(default="", pattern=r"^[\w.-]*$", max_length=128,
+                            description="仅 command 可填已读说明中的固定子命令，如 search-hotel。不得包含查询条件。")
+    parameters: list[SkillParameter] = Field(default_factory=list, max_length=64, description=(
+        "按顺序列出全部必填参数和用户明确指定的选填参数。缺少必填值也要列出该项。禁止密钥、认证头。finish 时省略。"))
+
+    @property
+    def arguments(self) -> list[str]:
+        """供本地调试查看按顺序展开的参数，不作为模型输入字段。"""
+        prefix = [self.subcommand] if self.subcommand else []
+        return prefix + [token for parameter in self.parameters for token in parameter.tokens]
+
+    @model_validator(mode="after")
+    def validate_action(self) -> "SkillNextAction":
+        """结束时不携带操作，其余提议必须指出具体目标。"""
+        if self.subcommand and self.operation != "command":
+            raise ValueError("只有命令可以指定子命令。")
+        if self.operation == "finish":
+            if self.target or self.parameters:
+                raise ValueError("结束决策不能携带目标或参数。")
+        elif not self.target:
+            raise ValueError("操作提议缺少目标。")
+        return self

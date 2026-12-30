@@ -1,18 +1,27 @@
-"""在真实目录、读取工具与对话图之间注入模型替身，只验证技能入口激活。"""
+"""在真实目录、读取工具与对话图之间注入模型替身，验证技能入口与后续决策。"""
 
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call as recorded_call
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from agents.materials.skill_agent import SkillAgent
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
+from config.settings import Settings
 from domain.skills.skill_reader_contract import SkillReadError
 from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
 from tools.skills.read_skill_tool import create_read_skill_tool
 from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
+
+
+def skill_call(name, arguments, identifier):
+    """以指定调用编号模拟技能模型返回的工具请求。"""
+    return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": identifier}])
 
 
 def build_activation(tmp_path, calls):
@@ -31,21 +40,57 @@ def build_activation(tmp_path, calls):
 
 
 @pytest.mark.asyncio
-async def test_load_entry_once(tmp_path):
-    """主模型根据元数据请求入口，实际读取后结束，不再次调用模型或启动其他任务。"""
+async def test_progressive_skill_decision(tmp_path, monkeypatch):
+    """主模型一次选中，技能模型按真实引用读取参考与脚本，提议后停止。"""
     call = {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}
     agent, model, reader = build_activation(tmp_path, [call])
+    folder = tmp_path / "travel"
+    (folder / "references").mkdir()
+    (folder / "scripts").mkdir()
+    (folder / "references/search.md").write_text("先读 scripts/query.py", encoding="utf8")
+    (folder / "scripts/query.py").write_text("raise RuntimeError('只读源码')", encoding="utf8")
+
+    async def decide(messages):
+        """依据当轮真实工具返回给出下一项，检查入口交接与调用编号。"""
+        last = messages[-1]
+        content = json.loads(last.content)
+        if not isinstance(last, ToolMessage):
+            assert "安排旅行" in content["task"]["message"] and content["task"]["allow_web"] is False
+            assert "skills" not in content["task"] and "仅入口可见的内容" in content["entry"]["content"]
+            assert "scripts/query.py" not in last.content
+            return skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref")
+        if last.tool_call_id == "ref":
+            assert "scripts/query.py" in content["content"]
+            return skill_call("read_skill", {"skill_id": "travel", "resource_path": "scripts/query.py"}, "src")
+        assert last.tool_call_id == "src" and "只读源码" in content["content"]
+        return skill_call("SkillNextAction", {"operation": "script", "target": "scripts/query.py",
+                                               "parameters": [{"label": "主题", "required": True,
+                                                               "quote": "旅行", "tokens": ["内部参数占位"]}]}, "stop")
+
+    skill_model = Mock()
+    skill_model.bind_tools.return_value.ainvoke = AsyncMock(side_effect=decide)
+    skill_agent = SkillAgent(model=skill_model, prompt="决定下一步", read_skill=create_read_skill_tool(reader=reader))
     web, summary, files = AsyncMock(), AsyncMock(), AsyncMock()
+    # 验证系统环境变量贯穿 Settings 与工作流，界面名称不影响模型操作类型。
+    monkeypatch.setenv("SKILL_ACTION_LABELS", '{"script":"测试操作名称"}')
     workflow = ConversationWorkflow(request_agent=agent, web_workflow=web,
-                                    file_workflow=files, summary_agent=summary)
-    state = await workflow.run(thread_id="trip", question="安排旅行")
+                                    file_workflow=files, summary_agent=summary, skill_agent=skill_agent,
+                                    skill_action_labels=Settings(_env_file=None).skill_action_labels)
+    state = await workflow.run(thread_id="trip", question="安排旅行", allow_web=False)
     assert [tool.name for tool in model.bind_tools.call_args.args[0]] == ["read_skill"]
     invoke = model.bind_tools.return_value.ainvoke
     invoke.assert_awaited_once()
     payload = json.loads(invoke.await_args.args[0][1][1])
     assert payload["skills"] == {"travel": {"name": "guide", "description": "旅游规划"}}
-    reader.read.assert_called_once_with(skill_id="travel", resource_path="SKILL.md")
-    assert state["analysis"]["status"] == "skill_loaded" and state["analysis"]["plan"] is None
+    assert reader.read.call_args_list == [recorded_call(skill_id="travel", resource_path=path)
+        for path in ("SKILL.md", "references/search.md", "scripts/query.py")]
+    assert skill_model.bind_tools.return_value.ainvoke.await_count == 3
+    definitions = [convert_to_openai_tool(tool)["function"] for tool in skill_model.bind_tools.call_args.args[0]]
+    assert [item["name"] for item in definitions] == ["read_skill", "SkillNextAction"]
+    assert all(field["description"] for field in definitions[1]["parameters"]["properties"].values())
+    assert "内部参数占位" not in str(state) and "只读源码" not in str(state)
+    assert "建议测试操作名称" in state["message"]
+    assert state["analysis"]["status"] == "skill_decided" and state["analysis"]["plan"] is None
     assert state["status"] == "interrupted" and state["waiting_question"] is None
     assert "SKILL.md" in state["message"] and "仅入口可见的内容" not in str(state)
     web.run.assert_not_awaited()
@@ -80,3 +125,165 @@ async def test_missing_entry_after_discovery(tmp_path):
     outcome = await agent.analyze(message="安排旅行", has_file=False)
     assert outcome.status == "failed" and outcome.error_code == "skill_read_failed"
     model.bind_tools.return_value.ainvoke.assert_awaited_once()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, args", [
+    ("read_skill", {"skill_id": "travel"}),
+    ("read_skill", {"skill_id": "other", "resource_path": "references/search.md"}),
+    ("read_skill", {"skill_id": "travel", "resource_path": "references/unknown.md"}),
+    ("SkillNextAction", {"operation": "script", "target": "scripts/unknown.py"}),
+    ("execute_command", {"command": "禁止直接运行"}),
+])
+async def test_skill_rejects_invalid_requests(tmp_path, name, args):
+    """只让主 Agent 读取一次入口，拒绝重复入口、跨技能、无引用及未注册操作。"""
+    agent, _, reader = build_activation(tmp_path, [
+        {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    activation = await agent.analyze(message="请读 references/unknown.md", has_file=False)
+    model = Mock()
+    model.bind_tools.return_value.ainvoke = AsyncMock(return_value=skill_call(name, args, "invalid"))
+    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    with pytest.raises(ValueError):
+        await skill.decide(activation)
+    reader.read.assert_called_once_with(skill_id="travel", resource_path="SKILL.md")
+
+
+@pytest.mark.asyncio
+async def test_finish_without_extra_reads(tmp_path):
+    """入口已足够时，技能模型提交 finish，既不补读文件也不推测命令。"""
+    agent, _, reader = build_activation(tmp_path, [
+        {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    activation = await agent.analyze(message="继续整理旅行说明", has_file=True, previous_points=("旧资料",))
+    assert activation.task["previous_point_samples"] == ["旧资料"] and activation.task["has_file"]
+    model = Mock()
+    model.bind_tools.return_value.ainvoke = AsyncMock(
+        return_value=skill_call("SkillNextAction", {"operation": "finish"}, "done"))
+    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    paths, action = await skill.decide(activation)
+    assert paths == ["SKILL.md"] and action.operation == "finish"
+    model.bind_tools.return_value.ainvoke.assert_awaited_once()
+    reader.read.assert_called_once_with(skill_id="travel", resource_path="SKILL.md")
+
+
+@pytest.mark.asyncio
+async def test_skill_failure_does_not_fall_back_to_web(tmp_path, caplog):
+    """普通长文本不能充当技能决策。日志和图状态均不得回显模型正文或执行后续操作。"""
+    agent, _, reader = build_activation(tmp_path, [
+        {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    model = Mock()
+    model.bind_tools.return_value.ainvoke = AsyncMock(return_value=AIMessage(content="未验证的航班占位"))
+    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    web = AsyncMock()
+    workflow = ConversationWorkflow(request_agent=agent, web_workflow=web, file_workflow=AsyncMock(),
+                                    summary_agent=AsyncMock(), skill_agent=skill)
+    state = await workflow.run(thread_id="bad", question="安排旅行")
+    assert state["status"] == "interrupted" and state["analysis"]["error_code"] == "skill_decision_failed"
+    assert "skill_decision_failed" in caplog.text and "未验证的航班占位" not in caplog.text + str(state)
+    web.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_size, budget", [(1, 0), (5, 0), (20, 2), (1, 2)])
+async def test_resource_count_independent_of_model_calls(tmp_path, monkeypatch, batch_size, budget):
+    """真实读取 20 个临时文件。每批只披露下一批路径，最后一轮单独提交决策。"""
+    agent, main_model, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    folder = tmp_path / "travel"
+    (folder / "references").mkdir()
+    paths = [f"references/part-{index}.md" for index in range(20)]
+    batches = [paths[start:start + batch_size] for start in range(0, len(paths), batch_size)]
+    (folder / "SKILL.md").write_text(
+        "---\nname: guide\ndescription: 旅游规划\n---\n" + " ".join(batches[0]), encoding="utf8")
+    for index, batch in enumerate(batches):
+        # 只有本批最后一份文件列出下一批引用。其他文件不预先暴露后续路径。
+        for path in batch:
+            next_paths = batches[index + 1] if path == batch[-1] and index + 1 < len(batches) else []
+            (folder / path).write_text(" ".join(next_paths), encoding="utf8")
+
+    async def decide(messages):
+        """仅根据入口或最后一条工具消息构造调用，绝不预知下一批路径。"""
+        payload = json.loads(messages[-1].content)
+        content = payload.get("entry", payload)["content"]
+        if not content:
+            return skill_call("SkillNextAction", {"operation": "finish"}, "done")
+        return AIMessage(content="", tool_calls=[
+            {"id": path, "name": "read_skill", "args": {"skill_id": "travel", "resource_path": path}}
+            for path in content.splitlines()[-1].split()])
+
+    monkeypatch.setenv("SKILL_MAX_MODEL_CALLS", str(budget))
+    model = Mock()
+    invoke = AsyncMock(side_effect=decide)
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader),
+                       max_model_calls=Settings(_env_file=None).skill_max_model_calls)
+    workflow = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                    file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    state = await workflow.run(thread_id="budget", question="按需读取旅行指南")
+    main_model.bind_tools.return_value.ainvoke.assert_awaited_once()
+    loaded = [item.kwargs["resource_path"] for item in reader.read.call_args_list]
+    print("每批文件数", batch_size, "调用预算", budget, "实际模型调用", invoke.await_count, "已读附属文件", len(loaded) - 1)
+    if budget and budget < len(batches) + 1:
+        # 显式预算不够时停止，不伪造完成状态。
+        assert state["analysis"]["error_code"] == "skill_call_limit"
+        assert invoke.await_count == budget
+        assert loaded == ["SKILL.md", *paths[:batch_size * budget]]
+    else:
+        assert state["analysis"]["status"] == "skill_decided"
+        assert invoke.await_count == len(batches) + 1
+        assert loaded == ["SKILL.md", *paths]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_chat", [True, False])
+async def test_missing_skill_parameter_resumes_without_reread(tmp_path, via_chat):
+    """缺必填时走普通追问，两种续答方式均复用技能并排除未经用户提供的条件。"""
+    agent, main_model, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    folder = tmp_path / "travel" / "references"
+    folder.mkdir()
+    reference = "--dest-name (required), --sort (optional), --check-in-date (optional)"
+    (folder / "search.md").write_text(reference, encoding="utf8")
+    command = {"operation": "command", "target": "travel", "subcommand": "search-hotel"}
+    model = Mock()
+    model.bind_tools.return_value.ainvoke = AsyncMock(side_effect=[
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref"),
+        skill_call("SkillNextAction", {**command, "parameters": [
+            {"label": "酒店目的地", "required": True}]}, "ask"),
+        skill_call("SkillNextAction", {**command, "parameters": [
+            {"label": "酒店目的地", "required": True, "quote": "九寨沟", "tokens": ["--dest-name", "九寨沟"]},
+            {"label": "排序", "required": False, "quote": "按评分降序", "tokens": ["--sort", "rate_desc"]},
+            {"label": "入住", "required": False, "quote": "明天", "tokens": ["--check-in-date", "2026-12-31"]},
+            {"label": "景点", "required": False, "quote": "酒店目的地", "tokens": ["--poi-name", "景区"]},
+        ]}, "stop"),
+    ])
+    skill = SkillAgent(model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader))
+    workflow = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                    file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    first = await workflow.run(thread_id="hotel", question="查酒店")
+    assert first["status"] == "awaiting_user" and first["question_kind"] == "clarification"
+    assert first["permission_scope"] is None and first["waiting_question"]["question"] == "请提供酒店目的地。"
+    assert reference not in str(first)
+    # 聊天框仅给目的地，图内恢复同时给出排序偏好。两者都不应出现日期和景区。
+    answer = "九寨沟" if via_chat else "九寨沟，按评分降序"
+    decisions = []
+    decide = skill.decide
+
+    async def capture(activation):
+        """记录校验后的内部提议，确保敏感参数无需公开给客户端。"""
+        paths, action = await decide(activation)
+        decisions.append(action)
+        return paths, action
+
+    skill.decide = capture
+    if via_chat:
+        final = await workflow.run(thread_id="reply", question=answer, previous_task_id="hotel")
+    else:
+        final = await workflow.answer(thread_id="hotel", question_id=first["waiting_question"]["question_id"],
+                                      answer=answer)
+    assert final["analysis"]["status"] == "skill_decided" and final["skill_question_id"] is None
+    assert decisions[0].arguments == ["search-hotel", "--dest-name", "九寨沟"] + (
+        [] if via_chat else ["--sort", "rate_desc"])
+    context = json.loads(model.bind_tools.return_value.ainvoke.await_args.args[0][1].content)
+    assert context["references"] == {"references/search.md": reference}
+    assert context["user_inputs"] == ["查酒店", answer]
+    main_model.bind_tools.return_value.ainvoke.assert_awaited_once()
+    assert reader.read.call_count == 2

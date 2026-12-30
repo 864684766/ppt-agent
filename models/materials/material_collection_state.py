@@ -28,6 +28,8 @@ class MaterialCollectionState(TypedDict):
     """图节点通过字典读写状态，原始附件只保存在当前进程检查点。"""
 
     question: str  # 用户需求，澄清时含原问题和追问。
+    skill_question_id: str | None  # 等待补齐技能参数的问题编号，仅用于查找进程内暂存的技能文本。
+    user_inputs: list[str]  # 本次需求及其澄清回答的用户原话，不含模型提出的问题。
     user_message: str  # 本轮自由输入，用于核对用户原文，点选卡片时为空。
     last_chat_exchange: str  # 最近普通对话的用户问题与助手答复摘录，用于解释简短确认。
     prior_topic: str  # 当前使用的主题名称，首轮或尚未确定时为空。

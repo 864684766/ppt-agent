@@ -16,7 +16,7 @@ def create_read_skill_tool(*, reader: SkillReader) -> BaseTool:
 
     @tool("read_skill", args_schema=ReadSkillInput, description=(
         "按 list_skills 的 skill_id 读取一份技能文本。默认读取含 YAML 头部的完整 SKILL.md，"
-        "首次激活只传 skill_id。仅在运行时开放附属读取时可指定 resource_path（最多 64 KiB）。"
+        "首次激活只传 skill_id。已接收入口后，指定 resource_path 读取明确引用的参考文本或脚本源码（最多 64 KiB）。"
         "返回 skill_id（编号）、resource_path（实际相对路径）和 content（正文）。不执行脚本。"
     ))
     @log_operation("tool.read_skill")
