@@ -217,7 +217,7 @@ MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_
 
 RequestAnalysis.user_quotes 为可选字符串列表，默认空，由需求分析摘录本轮用户正文。图内部 user_message 为当前自由输入字符串，选项回答时为空。工作流核对原文后将摘录与助手答复存入 prior_inputs，后续汇总沿用。summary_inputs 的 MaterialReference.kind 新增 user（用户原文）、outline（旧大纲正文），source_id 使用同名类别，block_ids 为空列表，均不表示经外部核实。
 
-需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；需求澄清 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。需求分析 Agent 在同一次调用中接收 RequestAnalysis.skill_id（可选字符串，默认 None），核对目录后交给工作流分流。
+需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；RequestAnalysis 生成首次请求使用的 JSON Schema，clarification 是顶层问题字符串，同级 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。需求分析 Agent 在同一次调用中接收 RequestAnalysis.skill_id（可选字符串，默认 None），模型类在直接回复或追问时清空编号，Agent 核对待执行的编号后交给工作流分流。
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 

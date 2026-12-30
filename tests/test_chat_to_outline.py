@@ -1,12 +1,12 @@
 """重放普通对话转大纲的来源选择，外部请求均用替身。"""
 
 import asyncio
+import json
 
 import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import PydanticOutputParser
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
@@ -63,6 +63,20 @@ def test_choose_then_generate_outline(resume_task):
     asyncio.run(replay())
 
 
+def test_non_executing_plans_clear_skill():
+    """直接构造计划即可清除未执行的选择，无需先调用 Agent 或读取目录。"""
+    assert RequestAnalysis(source_mode="chat", reply="你好", skill_id="demo").skill_id is None
+    assert RequestAnalysis(source_mode="web", clarification="哪天？", skill_id="demo").skill_id is None
+
+
+def test_existing_question_precedes_source_check():
+    """禁网时保留用户需要回答的日期问题，当前轮不启动查询。"""
+    plan = RequestAnalysis(source_mode="web", clarification="哪天？", options=["今天", "明天"])
+    agent, _ = build_agent([plan])
+    outcome = asyncio.run(agent.analyze(message="查近期航班", has_file=False, allow_web=False))
+    assert outcome.plan == plan
+
+
 def test_no_web_and_no_points():
     """禁网时即使模型选择网页，也只询问用户。"""
     agent, model = build_agent([RequestAnalysis(source_mode="web")])
@@ -71,19 +85,46 @@ def test_no_web_and_no_points():
     model.ainvoke.assert_not_called()
 
 
-@pytest.mark.parametrize("retry_plan", [RequestAnalysis(source_mode="web", topic_relation="new"),
-                                        OutputParserException("still invalid")])
-def test_format_retry_uses_same_constraints(retry_plan):
-    """结构化重试仍校验禁网限制，连续无法解析时报告分析失败。"""
-    agent, model = build_agent([OutputParserException("invalid"), retry_plan])
-    outcome = asyncio.run(agent.analyze(message="整理成大纲", has_file=False, allow_web=False))
-    if isinstance(retry_plan, RequestAnalysis):
-        assert outcome.plan.source_mode == "undetermined"
-        assert outcome.plan.topic_relation == "new"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_flight_date_clarification_stops_before_tools(malformed, caplog):
+    """航班追问只调用一次。有效问题交给用户，格式错误时中止，两者均不执行后续工具。"""
+    agent, model = build_agent([])
+    parser = PydanticOutputParser(pydantic_object=RequestAnalysis)
+    structured_call = model.with_structured_output.return_value.ainvoke
+    question = "你想查询哪几天的航班？"
+    options = ["今天", "未来三天", "未来一周"]
+
+    async def respond(messages):
+        """通过真实解析器重放航班追问，核对首次调用已携带完整字段定义。"""
+        prompt = messages[0][1]
+        assert json.loads(prompt.splitlines()[-1]) == RequestAnalysis.model_json_schema()
+        if malformed:
+            # 截图中的非法枚举和嵌套问题应由 Pydantic 拒绝，日志只能显示字段名。
+            return parser.parse(json.dumps({
+                "source_mode": "web", "skill_id": "flyai", "outline_action": "undetermined",
+                "clarification": {"question": "原始问题占位", "options": options}}))
+        return parser.parse(json.dumps({"source_mode": "undetermined", "clarification": question,
+                                        "options": options, "skill_id": None}))
+
+    structured_call.side_effect = respond
+    skill, research, summary = AsyncMock(), AsyncMock(), AsyncMock()
+    workflow = ConversationWorkflow(request_agent=agent, web_workflow=research, skill_agent=skill,
+                                    file_workflow=AsyncMock(), summary_agent=summary)
+    state = await workflow.run(thread_id="flight", question="总结一份杭州最近飞北京的航班列表")
+    structured_call.assert_awaited_once()
+    if malformed:
+        assert state["status"] == "interrupted" and state["waiting_question"] is None
+        assert state["analysis"]["error_code"] == "invalid_plan"
+        assert "fields=['clarification', 'outline_action']" in caplog.text
     else:
-        assert outcome.error_code == "invalid_plan" and outcome.plan is None
-    assert model.with_structured_output.return_value.ainvoke.await_count == 2
-    model.ainvoke.assert_not_called()
+        assert state["status"] == "awaiting_user"
+        assert state["waiting_question"]["question"] == question
+        assert state["waiting_question"]["options"] == options
+    assert "原始问题占位" not in caplog.text
+    skill.read_instructions.assert_not_awaited()
+    research.run.assert_not_awaited()
+    summary.summarize.assert_not_awaited()
 
 
 def test_exam_ppt_empty_clarification_keeps_web_route():

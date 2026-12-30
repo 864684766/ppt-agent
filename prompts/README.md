@@ -26,7 +26,7 @@
 
 `materials/material_summary_retry.md` 由宿主单独读取并注入汇总助手。最终只生成文字汇总并遇到输出超限时，追加精简要求后重试一次。最终大纲模型失败而所需资料已就绪时，工作流可交付按提炼顺序编排的草稿，接口同时返回中断状态和失败分类。
 
-`materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序、JSON结构及格式恢复规则。同一次分析根据 skills 目录的编号、名称和用途选择一个 skill_id 或 null，直接回复和澄清不激活技能。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
+`materials/request_analysis.md` 定义资料工作流中需求分析的来源选择、顺序和追问示例。初始化时将 RequestAnalysis 生成的 JSON Schema 附在系统提示词末尾，每轮分析只调用一次模型。同一次分析根据 skills 目录的编号、名称和用途选择一个 skill_id 或 null，直接回复和澄清不激活技能。提示词在构造 Agent 时注入，运行中的实例不会自动刷新。
 
 
 ### 追问与大纲页面操作

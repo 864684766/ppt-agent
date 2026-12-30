@@ -12,14 +12,14 @@ class RequestAnalysis(BaseModel):
         default="append", description="append 默认新增一页，append_many 为明确要求多页，extend 为指定页补充要点，replace 为重写指定页。")
     target_title: str | None = Field(default=None, min_length=1, description="修改时原样引用唯一的旧页标题，新增时为空。")
     skill_id: str | None = Field(default=None, min_length=1, description="本轮匹配的 skills 目录编号，独立于资料来源。无匹配、直接回复或待澄清时为 None。")
-    source_mode: Literal["file", "web", "both", "existing", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、直接对话或尚不能确定。")
+    source_mode: Literal["file", "web", "both", "existing", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、直接对话。缺少关键参数时填 undetermined 并提供 clarification。")
     topic_relation: Literal["new", "continue"] = Field(default="continue", description="new 为新主题，continue 为继续当前主题或明确点名的旧主题。")
     topic: str = Field(default="", description="本轮主题名称。点回旧主题时使用历史主题列表中的原名。未确定主题时为空。")
     user_quotes: list[str] = Field(default_factory=list, description="本轮用户提供的可展示原文片段，排除操作要求和选项，默认空列表。")
     reply: str | None = Field(default=None, min_length=1, description="用户明确要求问答或需要作选择时的简短交互正文。")
     execution_order: Literal["single", "parallel", "file_then_web", "undetermined"] = Field(default="single", description="单一来源、两者并行、先文件后网页或尚不能确定；单一来源由程序补全。")
-    options: list[str] = Field(default_factory=list, max_length=MAX_OPTIONS, description="需要用户选择时的候选回答，按展示顺序填写。开放追问默认为空。")
-    clarification: str = Field(default="", description="需要用户回答的具体问题。无需询问时使用空字符串，省略时也默认为空字符串。")
+    options: list[str] = Field(default_factory=list, max_length=MAX_OPTIONS, description="与 clarification 同级的候选回答字符串数组，只列当前问题的互异选项。开放追问可省略。")
+    clarification: str = Field(default="", description="顶层问题字符串，每次询问一个关键问题。无需询问时省略或填空字符串。")
 
     @model_validator(mode="before")
     @classmethod
@@ -35,7 +35,7 @@ class RequestAnalysis(BaseModel):
 
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
-        """拒绝前后矛盾的计划；不会因此证明模型理解正确。"""
+        """校验计划各字段的关系，返回已清除非执行轮次技能选择的计划。"""
         # 修改必须有明确的旧页目标，具体是否存在由持有大纲的工作流核对。
         if (self.outline_action in {"append", "append_many"}) != (self.target_title is None):
             raise ValueError("仅修改已有页时需要指定原页标题。")
@@ -58,6 +58,9 @@ class RequestAnalysis(BaseModel):
             raise ValueError("澄清问题不能只含空白字符。")
         if self.source_mode == "undetermined" and not self.clarification:
             raise ValueError("来源未确定时必须询问。")
+        # 对话和追问不执行技能。用户补充信息后，下一轮再根据当时的目录选择。
+        if self.source_mode == "chat" or self.clarification:
+            self.skill_id = None
         return self
 
 
