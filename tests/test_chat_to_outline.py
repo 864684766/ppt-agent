@@ -7,7 +7,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.messages import AIMessage
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from domain.materials.material_outline_draft import draft_from_material_points
@@ -16,12 +16,15 @@ from workflows.materials.conversation_workflow.conversation_workflow import Conv
 
 
 def build_agent(plans):
-    """plans 按调用顺序提供结构化计划或解析异常。"""
+    """plans 按调用顺序提供普通计划，替身只返回模型消息。"""
     model = Mock()
-    model.with_structured_output.return_value = AsyncMock()
-    model.with_structured_output.return_value.ainvoke.side_effect = plans
     prompt = Path(__file__).parents[1] / "prompts/materials/request_analysis.md"
-    return RequestAnalysisAgent(model=model, prompt=prompt.read_text(encoding="utf-8")), model
+    catalog = AsyncMock()
+    catalog.ainvoke.return_value = {"items": []}
+    model.bind_tools.return_value.ainvoke = AsyncMock(
+        side_effect=[AIMessage(content=plan.model_dump_json()) for plan in plans])
+    return RequestAnalysisAgent(model=model, prompt=prompt.read_text(encoding="utf-8"),
+                                list_skills=catalog, read_skill=AsyncMock()), model
 
 
 @pytest.mark.parametrize("resume_task", [True, False])
@@ -63,12 +66,6 @@ def test_choose_then_generate_outline(resume_task):
     asyncio.run(replay())
 
 
-def test_non_executing_plans_clear_skill():
-    """直接构造计划即可清除未执行的选择，无需先调用 Agent 或读取目录。"""
-    assert RequestAnalysis(source_mode="chat", reply="你好", skill_id="demo").skill_id is None
-    assert RequestAnalysis(source_mode="web", clarification="哪天？", skill_id="demo").skill_id is None
-
-
 def test_existing_question_precedes_source_check():
     """禁网时保留用户需要回答的日期问题，当前轮不启动查询。"""
     plan = RequestAnalysis(source_mode="web", clarification="哪天？", options=["今天", "明天"])
@@ -90,8 +87,7 @@ def test_no_web_and_no_points():
 async def test_flight_date_clarification_stops_before_tools(malformed, caplog):
     """航班追问只调用一次。有效问题交给用户，格式错误时中止，两者均不执行后续工具。"""
     agent, model = build_agent([])
-    parser = PydanticOutputParser(pydantic_object=RequestAnalysis)
-    structured_call = model.with_structured_output.return_value.ainvoke
+    structured_call = model.bind_tools.return_value.ainvoke
     question = "你想查询哪几天的航班？"
     options = ["今天", "未来三天", "未来一周"]
 
@@ -101,15 +97,15 @@ async def test_flight_date_clarification_stops_before_tools(malformed, caplog):
         assert json.loads(prompt.splitlines()[-1]) == RequestAnalysis.model_json_schema()
         if malformed:
             # 截图中的非法枚举和嵌套问题应由 Pydantic 拒绝，日志只能显示字段名。
-            return parser.parse(json.dumps({
-                "source_mode": "web", "skill_id": "flyai", "outline_action": "undetermined",
+            return AIMessage(content=json.dumps({
+                "source_mode": "web", "outline_action": "undetermined",
                 "clarification": {"question": "原始问题占位", "options": options}}))
-        return parser.parse(json.dumps({"source_mode": "undetermined", "clarification": question,
-                                        "options": options, "skill_id": None}))
+        return AIMessage(content=json.dumps({"source_mode": "undetermined", "clarification": question,
+                                        "options": options}))
 
     structured_call.side_effect = respond
-    skill, research, summary = AsyncMock(), AsyncMock(), AsyncMock()
-    workflow = ConversationWorkflow(request_agent=agent, web_workflow=research, skill_agent=skill,
+    research, summary = AsyncMock(), AsyncMock()
+    workflow = ConversationWorkflow(request_agent=agent, web_workflow=research,
                                     file_workflow=AsyncMock(), summary_agent=summary)
     state = await workflow.run(thread_id="flight", question="总结一份杭州最近飞北京的航班列表")
     structured_call.assert_awaited_once()
@@ -122,7 +118,7 @@ async def test_flight_date_clarification_stops_before_tools(malformed, caplog):
         assert state["waiting_question"]["question"] == question
         assert state["waiting_question"]["options"] == options
     assert "原始问题占位" not in caplog.text
-    skill.read_instructions.assert_not_awaited()
+    model.bind_tools.call_args.args[0][0].ainvoke.assert_not_awaited()
     research.run.assert_not_awaited()
     summary.summarize.assert_not_awaited()
 
@@ -130,12 +126,11 @@ async def test_flight_date_clarification_stops_before_tools(malformed, caplog):
 def test_exam_ppt_empty_clarification_keeps_web_route():
     """用截图原始 JSON 验证解析和路由，最终汇总收到网页正文。"""
     async def replay():
-        parser = PydanticOutputParser(pydantic_object=RequestAnalysis)
         raw_json = '{"source_mode":"web","topic_relation":"new","clarification":"","options":[]}'
         agent, model = build_agent([])
-        structured_call = model.with_structured_output.return_value.ainvoke
+        structured_call = model.bind_tools.return_value.ainvoke
         # 模型固定返回截图 JSON，执行项目使用的 Pydantic 解析器。
-        structured_call.side_effect = lambda messages: parser.parse(raw_json)
+        structured_call.side_effect = lambda messages: AIMessage(content=raw_json)
         research = AsyncMock()
         research.run.return_value = {"report": None, "page_extractions": [{
             "candidate_id": "exam_guide", "points": [{

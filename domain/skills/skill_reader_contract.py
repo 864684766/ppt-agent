@@ -8,8 +8,8 @@ class SkillReadError(RuntimeError):
 
 
 class SkillReader(Protocol):
-    """根据技能编号读取入口文本，不解释执行步骤或运行代码。"""
+    """根据技能编号和相对路径读取一份文本，不解释执行步骤或运行代码。"""
 
-    def read(self, *, skill_id: str) -> str:
-        """返回完整SKILL.md文本；不存在、不规范或不可读取时抛SkillReadError。"""
+    def read(self, *, skill_id: str, resource_path: str = "SKILL.md") -> str:
+        """返回指定文本，默认读取 SKILL.md；不存在、不规范或不可读取时抛SkillReadError。"""
         ...

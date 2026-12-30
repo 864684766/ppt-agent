@@ -10,7 +10,7 @@ def _route_analysis(state: MaterialCollectionState) -> str:
 
     state 是当前图状态，字段来自前面已完成的节点。返回值由调用方用于路由或合并到状态，不修改输入。
     """
-    # 直接答复已经完成，分析失败也在此结束。
+    # 直接答复已经完成，技能读取或分析失败也在此结束。
     if state["status"] in {"interrupted", "completed"}:
         return END
     # 缺少必需信息时先暂停询问，不能执行资料分支。
@@ -21,9 +21,6 @@ def _route_analysis(state: MaterialCollectionState) -> str:
     if not analysis or not analysis.get("plan"):
         raise ValueError("需求分析未生成可执行计划。")
     plan = analysis["plan"]
-    # 技能编号独立于资料来源：匹配成功交给技能 Agent，未匹配才走常规资料分支。
-    if plan.get("skill_id"):
-        return "skill"
     # 已有资料可满足要求时，跳过新的网页和文件读取，直接整理。
     if plan["source_mode"] == "existing":
         return "summarize"
@@ -84,7 +81,7 @@ def _route_answer(state: MaterialCollectionState) -> str:
     """
     # running 表示用户选择继续：使用现有资料则汇总，否则用补充内容重新分析。
     if state["status"] == "running":
-        # 按已回答的范围恢复，跳过已完成的分析、技能或文件步骤。
+        # 按已回答的范围恢复，跳过已完成的分析或文件步骤。
         if state.get("permission_scope") == WEB_SCOPE:
             return "network"
         return "summarize" if state["use_current"] else "analyze"

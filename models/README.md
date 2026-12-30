@@ -121,7 +121,7 @@ LocalSkillCatalog扫描项目根目录skills/，parse_skill_metadata创建SkillS
 
 ## 技能完整读取（2026-11-04）
 
-ReadSkillInput由运行时校验skill_id；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。正文包含YAML头部，不截断、不展开资源、不执行脚本；无新内部结果实体、缓存或状态。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
+ReadSkillInput 由运行时校验 skill_id 和可选 resource_path（默认 SKILL.md）；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。入口含 YAML 头部，附属文件按需读取 references 或 templates 内最多 64 KiB 的 Markdown 或纯文本，不执行脚本；无新内部结果实体、缓存或状态。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
 
 ## 模板结构数据流（2026-11-04）
 
@@ -217,7 +217,7 @@ MaterialCollectionState、MaterialCollectionReport 定义在 materials/material_
 
 RequestAnalysis.user_quotes 为可选字符串列表，默认空，由需求分析摘录本轮用户正文。图内部 user_message 为当前自由输入字符串，选项回答时为空。工作流核对原文后将摘录与助手答复存入 prior_inputs，后续汇总沿用。summary_inputs 的 MaterialReference.kind 新增 user（用户原文）、outline（旧大纲正文），source_id 使用同名类别，block_ids 为空列表，均不表示经外部核实。
 
-需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；RequestAnalysis 生成首次请求使用的 JSON Schema，clarification 是顶层问题字符串，同级 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。需求分析 Agent 在同一次调用中接收 RequestAnalysis.skill_id（可选字符串，默认 None），模型类在直接回复或追问时清空编号，Agent 核对待执行的编号后交给工作流分流。
+需求分析：materials/request_analysis.py 的 RequestAnalysis 由 RequestAnalysisAgent 返回，包含来源模式、执行顺序及可选澄清问题；RequestAnalysis 生成首次请求使用的 JSON Schema，clarification 是顶层问题字符串，同级 options 默认空，有候选时用于聊天卡片。last_chat_exchange 保存最近普通问答摘录。普通聊天可以同时返回本轮正文与下一步选择卡片。普通聊天选择 chat 时由 reply 提供直接回复，工作流使用 notice 展示；单来源顺序由程序补全，clarification 默认空字符串，来源未确定时必填。主模型在一次响应中选择 read_skill 工具调用或 RequestAnalysis 计划。技能编号只放在工具参数中。
 
 RequestAnalysisResult为需求分析调用的内部结果：status、plan、error_code和安全message；失败时plan为None，不允许继续按计划执行。尚未接入HTTP。
 
@@ -244,7 +244,7 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 
 
-RequestAnalysis.skill_id 由目录选择产生。SkillAgent 读取该编号的入口，并按模型逐轮请求读取内置参考文件。文件正文和工具消息不写入图状态。
+RequestAnalysisResult 由 RequestAnalysisAgent 生成，工作流和聊天接口使用。status 为 completed 时有 plan，skill_loaded 表示已读取入口，failed 表示失败，后两种 plan 为 null。入口读取失败的 error_code 为 skill_read_failed。正文和工具调用不写入图状态。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 
@@ -258,13 +258,6 @@ MaterialOutlineSection.display 为可选列表、编号、表格、柱形或折�
 RequestAnalysis.topic 是本轮主题名。TopicMaterials 由对话图创建，保存主题要点、上轮页面、网页来源和文件索引。MaterialCollectionState.topic_materials 供工作流在用户点回旧主题时读取，为内部字段。
 
 RequestAnalysis.clarification 默认空字符串表示无需追问。来源未确定时必须填写具体问题。
-
-## 技能附属资源工具
-
-`models/skills/read_skill_resource_contract.py` 定义 `ReadSkillResourceInput` 和
-`ReadSkillResourceOutput`。输入只包含已发现的 `skill_id` 与技能目录内相对的
-`resource_path`，当前只允许 `.md`、`.txt` 文本资源；输出包含技能编号、相对路径和正文，
-不暴露本机绝对路径。该工具只读取参考资料，不代表执行其中的脚本。
 
 fetch_webpage 的 text 为 Trafilatura 提取的网页正文或 PDF 文字/OCR结果，空HTML正文页仍可返回 links。PDF不提供页面链接与页码，部分页无文字仅记日志。
 

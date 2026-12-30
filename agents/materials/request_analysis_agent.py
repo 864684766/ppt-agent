@@ -1,12 +1,12 @@
-"""分析用户需求并提出资料处理计划；不执行搜索、读取或询问。"""
+"""主 Agent 单次判断需求，读取选定技能入口或返回普通资料计划。"""
 
 import json
 import logging
 from datetime import date
 from typing import Literal
-from langchain_core.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
-from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import AIMessage, ToolCall
+from langchain_core.tools import BaseTool, ToolException
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from pydantic import ValidationError
 from diagnostics.operation_logging import log_operation, safe_error_location
@@ -16,12 +16,11 @@ logger = logging.getLogger(__name__)
 
 
 def _invalid_plan_fields(error: Exception) -> list[str]:
-    """从解析异常的原因中提取已知字段名，仅供失败日志定位。无字段信息时返回空列表。"""
-    cause = error.__cause__ if isinstance(error, OutputParserException) else error
-    if not isinstance(cause, ValidationError):
+    """从字段校验异常中提取已知字段名，仅供失败日志定位。无字段信息时返回空列表。"""
+    if not isinstance(error, ValidationError):
         return []
     # 只保留契约定义的顶层字段，不返回模型原文、输入值或校验异常文本。
-    locations = (issue["loc"] for issue in cause.errors(include_input=False, include_context=False))
+    locations = (issue["loc"] for issue in error.errors(include_input=False, include_context=False))
     return sorted({loc[0] for loc in locations if loc and loc[0] in RequestAnalysis.model_fields})
 
 
@@ -44,23 +43,38 @@ def _apply_source_constraints(plan: RequestAnalysis, *, has_file: bool, allow_we
 
 
 class RequestAnalysisAgent:
-    """借用调用方的模型和提示词，输出经过结构校验的计划建议。"""
+    """根据本轮目录和用户要求，处理一次入口读取请求或校验普通计划。"""
 
     def __init__(self, *, model: BaseChatModel, prompt: str,
-                 list_skills: BaseTool | None = None) -> None:
-        """借用模型、需求提示词和可选的目录工具。未注入工具时仅允许无技能计划。"""
+                 list_skills: BaseTool, read_skill: BaseTool) -> None:
+        """目录由宿主读取，模型只可请求 read_skill。绑定时不执行工具。"""
         self._list_skills = list_skills
-        self._model = model.with_structured_output(RequestAnalysis, method="json_mode")
-        # json_mode 约束 JSON 输出。把同一模型类生成的字段定义提前交给模型，返回时由 LangChain 调用 Pydantic 校验。
+        self._read_skill = read_skill
+        self._model = model.bind_tools([read_skill])
+        # 同一次响应二选一。仅普通计划使用 JSON Schema，不强制工具调用输出 JSON 正文。
         schema = json.dumps(RequestAnalysis.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
-        self._prompt = f"{prompt.strip()}\n返回符合下列 JSON Schema 的单个对象：\n{schema}"
+        self._prompt = f"{prompt.strip()}\n未调用工具时，按以下 JSON Schema 返回一个对象：\n{schema}"
+
+    async def _load_skill(self, call: ToolCall, skills: dict[str, dict[str, str]]) -> RequestAnalysisResult:
+        """核对单个工具请求和本轮目录，读取入口即停止。非法参数或读取失败由 analyze 分类。"""
+        arguments = call["args"]
+        skill_id = arguments.get("skill_id")
+        if call["name"] != self._read_skill.name or not isinstance(skill_id, str) or skill_id not in skills:
+            raise ValueError("未知工具或技能编号。")
+        # 当前阶段只接受入口。检查通过后才把原始参数交给工具自身的 Schema 校验。
+        if arguments.get("resource_path", "SKILL.md") != "SKILL.md":
+            raise ValueError("当前只允许读取 SKILL.md。")
+        entry = await self._read_skill.ainvoke(arguments)
+        # 正文只在本次工具返回中可见，不写入图状态，也不发送第二次模型请求。
+        return RequestAnalysisResult(status="skill_loaded", plan=None, error_code=None,
+            message=f"已读取 {entry['skill_id']} 的 {entry['resource_path']}。当前仅完成技能读取，尚未执行后续任务。")
 
     @log_operation("agent.RequestAnalysisAgent.analyze")
     async def analyze(self, *, message: str, has_file: bool, allow_web: bool | None = None,
                       previous_points: tuple[str, ...] = ()) -> RequestAnalysisResult:
         """分析用户消息和附件事实；allow_web=False是调用方明确禁止联网的约束。
 
-        失败返回安全分类且plan为None；取消仍向上传递。模型理解用户意图仍需评估。
+        技能入口读取后返回 skill_loaded；普通计划返回 completed。失败返回安全分类，取消向上传递。
         """
         if not isinstance(message, str) or not message.strip() or type(has_file) is not bool or (allow_web is not None and type(allow_web) is not bool):
             return RequestAnalysisResult(status="failed", plan=None, error_code="invalid_input", message="需求分析输入无效，请检查消息和资料选项。")
@@ -70,30 +84,33 @@ class RequestAnalysisAgent:
         payload["current_date"] = date.today().isoformat()
         try:
             # 目录编号可能与技能名不同。只发送选择所需的元数据。
-            skills = {}
-            if self._list_skills is not None:
-                listing = await self._list_skills.ainvoke({})
-                skills = {item["skill_id"]: {"name": item["name"], "description": item["description"]}
-                          for item in listing["items"]}
+            listing = await self._list_skills.ainvoke({})
+            skills = {item["skill_id"]: {"name": item["name"], "description": item["description"]}
+                      for item in listing["items"]}
             payload["skills"] = skills
             request = ("human", json.dumps(payload, ensure_ascii=False))
-            # 每次分析只请求一次。解析失败交给下方统一错误处理，不继续执行工具。
-            result = await self._model.ainvoke([("system", self._prompt), request])
+            reply = await self._model.ainvoke([("system", self._prompt), request])
+            # 执行前先检查整批调用，禁止多个请求导致部分读取或同时进入其他流程。
+            if not isinstance(reply, AIMessage) or reply.invalid_tool_calls or len(reply.tool_calls) > 1:
+                raise ValueError("模型返回了无效的工具请求。")
+            if reply.tool_calls:
+                return await self._load_skill(reply.tool_calls[0], skills)
 
-            # 真实技能目录、附件和联网约束由宿主提供，无法仅靠静态字段定义判断。
-            if result.skill_id is not None and result.skill_id not in skills:
-                raise ValueError("技能未经目录确认。")
+            # 没有工具请求时仅解析一次普通计划，继续使用原有对话、澄清和资料分流。
+            result = RequestAnalysis.model_validate_json(reply.text)
             result = _apply_source_constraints(result, has_file=has_file, allow_web=allow_web)
         except Exception as error:
             # 安全日志只包含类型和位置；不输出消息、提示词或模型原文。
             logger.error("event=request_analysis_failed fields=%s error_location=%s",
                          _invalid_plan_fields(error), safe_error_location(error))
-            code: Literal["model_timeout", "model_connection", "invalid_plan", "analysis_failed"]
+            code: Literal["model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "analysis_failed"]
             if isinstance(error, OpenAITimeoutError):
                 code, message = "model_timeout", "需求分析超时，请稍后重试。"
             elif isinstance(error, OpenAIConnectionError):
                 code, message = "model_connection", "需求分析连接失败，请检查服务后重试。"
-            elif isinstance(error, (OutputParserException, ValidationError, ValueError)):
+            elif isinstance(error, ToolException):
+                code, message = "skill_read_failed", "技能入口读取失败，请检查技能目录和 SKILL.md。"
+            elif isinstance(error, ValueError):
                 code, message = "invalid_plan", "需求分析结果无效，请重试。"
             else:
                 code, message = "analysis_failed", "需求分析失败，请检查服务日志。"

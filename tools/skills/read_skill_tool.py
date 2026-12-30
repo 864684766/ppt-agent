@@ -12,20 +12,20 @@ from models.skills.read_skill_contract import ReadSkillInput, ReadSkillOutput
 
 
 def create_read_skill_tool(*, reader: SkillReader) -> BaseTool:
-    """闭包保存宿主提供的读取器，模型只传skill_id，不选择根目录。"""
+    """闭包保存宿主提供的读取器，技能编号和相对路径由调用方提供。"""
 
     @tool("read_skill", args_schema=ReadSkillInput, description=(
-        "使用list_skills返回的skill_id读取技能SKILL.md完整指令。"
-        "返回skill_id、resource_path（SKILL.md）和content（含YAML头部的完整Markdown）。"
-        "只读取入口文件，不自动读取附属资料或执行脚本；读取成功不代表技能已执行或依赖可用。"
+        "按 list_skills 的 skill_id 读取一份技能文本。默认读取含 YAML 头部的完整 SKILL.md，"
+        "首次激活只传 skill_id。仅在运行时开放附属读取时可指定 resource_path（最多 64 KiB）。"
+        "返回 skill_id（编号）、resource_path（实际相对路径）和 content（正文）。不执行脚本。"
     ))
     @log_operation("tool.read_skill")
-    async def read_skill(skill_id: str) -> ReadSkillOutput:
+    async def read_skill(skill_id: str, resource_path: str = "SKILL.md") -> ReadSkillOutput:
         """线程执行本地读取以避免阻塞事件循环，公开错误转换为ToolException。"""
         try:
-            content = await asyncio.to_thread(reader.read, skill_id=skill_id)
+            content = await asyncio.to_thread(reader.read, skill_id=skill_id, resource_path=resource_path)
         except SkillReadError as error:
             raise ToolException(str(error)) from None
-        return {"skill_id": skill_id, "resource_path": "SKILL.md", "content": content}
+        return {"skill_id": skill_id, "resource_path": resource_path, "content": content}
 
     return read_skill

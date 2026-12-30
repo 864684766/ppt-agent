@@ -11,7 +11,6 @@ from typing import cast
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
-from agents.materials.skill_agent import SkillAgent
 from workflows.materials.conversation_workflow.access_permissions import check_web_access, permission_answer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
@@ -51,12 +50,10 @@ class ConversationWorkflow:
     """按本轮意图调度资料能力；内存检查点与本实例同生命周期。"""
 
     def __init__(self, *, request_agent: RequestAnalysisAgent, web_workflow: WebResearchWorkflow, file_workflow: MaterialCollectionWorkflow,
-                 summary_agent: MaterialSummaryAgent, target_count: int = 5,
-                 skill_agent: SkillAgent | None = None) -> None:
-        """借用需求分析、网页、附件与汇总组件。skill_agent 负责选中后的工具调用。目标来源数必须在 1 到 20 之间。"""
+                 summary_agent: MaterialSummaryAgent, target_count: int = 5) -> None:
+        """借用需求分析、网页、附件与汇总组件。目标来源数必须在 1 到 20 之间。"""
         if not 1 <= target_count <= 20:
             raise ValueError("目标来源数须为1至20。")
-        self._skill_agent = skill_agent
         # 同一个事件循环中先登记再 await，防止同一任务被双击并发恢复。
         self._answering: set[str] = set()
         self._web = web_workflow
@@ -66,8 +63,6 @@ class ConversationWorkflow:
         self._target_count = target_count
         graph = StateGraph(MaterialCollectionState)
         graph.add_node("analyze", self._analyze)
-        graph.add_node("skill", self._collect_skill)
-        graph.add_edge("skill", END)  # 当前验收只运行技能读取，不能降级为通用内容生成。
         # 所有联网路径共用同一个检查点，未批准前不会启动网页或并行任务。
         graph.add_node("network", check_web_access)
         graph.add_conditional_edges("network", _route_network)
@@ -281,6 +276,7 @@ class ConversationWorkflow:
         notify_progress("analyze")
         outcome = await self._analyze_request(state)
         data = outcome.model_dump()
+        # 技能读取成功时没有资料计划，本阶段与失败分支一样结束，但保留各自的状态和提示。
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message, "waiting_question": None}
         plan = outcome.plan
@@ -307,7 +303,7 @@ class ConversationWorkflow:
                                       outline=selected_materials["prior_outline"], user_message=state["user_message"],
                                       user_quotes=plan.user_quotes)
         update = {**selected_materials, "analysis": data, "prior_inputs": inputs}
-        if plan.source_mode == "existing" and not inputs and not plan.skill_id:
+        if plan.source_mode == "existing" and not inputs:
             # 没有正文不能直接汇总。可联网时获取资料，禁止联网时请用户明确补充。
             if state["allow_web"] is False:
                 question = {"question_id": uuid4().hex, "question": "请提供参考资料，或允许联网查找相关信息。",
@@ -357,21 +353,6 @@ class ConversationWorkflow:
 
 
 
-
-    async def _collect_skill(self, state: MaterialCollectionState) -> dict:
-        """按分析得到的编号启动技能，公开已读取路径。失败或尚未执行的任务均不生成大纲。"""
-        notify_progress("skill")
-        skill_id = ((state["analysis"] or {}).get("plan") or {}).get("skill_id")
-        if not skill_id or self._skill_agent is None:
-            return {"status": "interrupted", "message": "技能执行组件不可用。"}
-        try:
-            paths = await self._skill_agent.read_instructions(skill_id, self._turn_question(state))
-        except Exception as error:
-            logger.error("event=skill_read_failed location=%s", safe_error_location(error))
-            return {"status": "interrupted", "message": "技能读取未完成，请检查工具调用和资源路径。"}
-        # 只报告已验证的工具结果，模型回复不能作为外部操作成功的凭据。
-        return {"status": "interrupted",
-                "message": f"已读取 {skill_id} 的{'、'.join(paths)}。当前仅完成技能读取，尚未执行后续任务。"}
 
     async def _collect_parallel(self, state: MaterialCollectionState, config: RunnableConfig) -> dict:
         """并发收集两个独立来源，等待两者结束后汇总。

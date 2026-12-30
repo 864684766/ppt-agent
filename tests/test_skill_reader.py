@@ -1,4 +1,4 @@
-"""技能附属资源读取能力的离线验证。"""
+"""技能入口及附属文本读取能力的离线验证。"""
 
 import asyncio
 import json
@@ -8,9 +8,9 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 import pytest
 
-from domain.skills.skill_resource_reader_contract import SkillResourceReadError
-from integrations.skills.local_skill_resource_reader import LocalSkillResourceReader
-from tools.skills.read_skill_resource_tool import create_read_skill_resource_tool
+from domain.skills.skill_reader_contract import SkillReadError
+from integrations.skills.local_skill_reader import LocalSkillReader
+from tools.skills.read_skill_tool import create_read_skill_tool
 
 
 def _make_skill(root: Path) -> None:
@@ -25,7 +25,7 @@ def _make_skill(root: Path) -> None:
 def test_reads_relative_text_resource(tmp_path: Path) -> None:
     """正常相对路径应返回正文，不暴露本机路径。"""
     _make_skill(tmp_path)
-    reader = LocalSkillResourceReader(directory=tmp_path)
+    reader = LocalSkillReader(directory=tmp_path)
 
     assert reader.read(skill_id="demo-skill", resource_path="references/FORMULAS.md") == "BMI = weight / height"
 
@@ -34,25 +34,36 @@ def test_reads_relative_text_resource(tmp_path: Path) -> None:
 def test_rejects_unsafe_or_non_text_resource(tmp_path: Path, resource_path: str) -> None:
     """越界路径、绝对路径、Windows分隔符和非文本文件都必须拒绝。"""
     _make_skill(tmp_path)
-    reader = LocalSkillResourceReader(directory=tmp_path)
+    reader = LocalSkillReader(directory=tmp_path)
 
-    with pytest.raises(SkillResourceReadError):
+    with pytest.raises(SkillReadError):
         reader.read(skill_id="demo-skill", resource_path=resource_path)
 
 
 def test_tool_exposes_only_expected_schema(tmp_path: Path) -> None:
     """工具契约应包含技能编号和资源相对路径，且不能要求模型传本机根目录。"""
     _make_skill(tmp_path)
-    tool = create_read_skill_resource_tool(reader=LocalSkillResourceReader(directory=tmp_path))
+    tool = create_read_skill_tool(reader=LocalSkillReader(directory=tmp_path))
     definition = json.dumps(convert_to_openai_tool(tool), ensure_ascii=False)
     print(definition)
     schema = json.loads(definition)["function"]["parameters"]
-    arguments = {"skill_id": "demo-skill", "resource_path": "references/FORMULAS.md"}
+    assert tool.name == "read_skill"
+    assert schema["required"] == ["skill_id"]
+    assert schema["properties"]["resource_path"]["default"] == "SKILL.md"
+    assert all(field["description"] for field in schema["properties"].values())
+    assert set(schema["properties"]) == {"skill_id", "resource_path"}
+
+
+@pytest.mark.parametrize("path", [None, "references/FORMULAS.md"])
+def test_read_skill_output(tmp_path: Path, path: str | None) -> None:
+    """省略路径应返回含头部的入口，指定路径时只返回对应的参考文本。"""
+    _make_skill(tmp_path)
+    tool = create_read_skill_tool(reader=LocalSkillReader(directory=tmp_path))
+    arguments = {"skill_id": "demo-skill"}
+    if path is not None:
+        arguments["resource_path"] = path
     output = asyncio.run(tool.ainvoke(arguments))
     print(arguments, output)
-    assert output == {**arguments, "content": "BMI = weight / height"}
-    assert all(field["description"] for field in schema["properties"].values())
-
-    assert set(schema["properties"]) == {"skill_id", "resource_path"}
-    assert "directory" not in str(schema)
-
+    expected = path or "SKILL.md"
+    assert output == {"skill_id": "demo-skill", "resource_path": expected,
+                      "content": (tmp_path / "demo-skill" / expected).read_text(encoding="utf-8")}

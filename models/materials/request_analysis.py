@@ -1,17 +1,19 @@
 """需求分析内部结果；计划由模型提出，执行前仍须由调用方检查用户授权。"""
 
 from typing import Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from validators.interaction.user_question_validator import MAX_OPTIONS, MAX_OPTION_CHARS
 
 
 class RequestAnalysis(BaseModel):
     """资料来源和顺序建议；不是工具调用或已经执行的工作流。"""
 
+    # 技能通过工具调用请求，拒绝计划中夹带未定义字段。
+    model_config = ConfigDict(extra="forbid")
+
     outline_action: Literal["append", "append_many", "extend", "replace"] = Field(
         default="append", description="append 默认新增一页，append_many 为明确要求多页，extend 为指定页补充要点，replace 为重写指定页。")
     target_title: str | None = Field(default=None, min_length=1, description="修改时原样引用唯一的旧页标题，新增时为空。")
-    skill_id: str | None = Field(default=None, min_length=1, description="本轮匹配的 skills 目录编号，独立于资料来源。无匹配、直接回复或待澄清时为 None。")
     source_mode: Literal["file", "web", "both", "existing", "chat", "undetermined"] = Field(description="本轮使用文件、网页、两者、已有正文或大纲、直接对话。缺少关键参数时填 undetermined 并提供 clarification。")
     topic_relation: Literal["new", "continue"] = Field(default="continue", description="new 为新主题，continue 为继续当前主题或明确点名的旧主题。")
     topic: str = Field(default="", description="本轮主题名称。点回旧主题时使用历史主题列表中的原名。未确定主题时为空。")
@@ -35,7 +37,7 @@ class RequestAnalysis(BaseModel):
 
     @model_validator(mode="after")
     def validate_plan(self) -> "RequestAnalysis":
-        """校验计划各字段的关系，返回已清除非执行轮次技能选择的计划。"""
+        """校验资料计划的字段关系，冲突时拒绝整个计划。"""
         # 修改必须有明确的旧页目标，具体是否存在由持有大纲的工作流核对。
         if (self.outline_action in {"append", "append_many"}) != (self.target_title is None):
             raise ValueError("仅修改已有页时需要指定原页标题。")
@@ -58,16 +60,13 @@ class RequestAnalysis(BaseModel):
             raise ValueError("澄清问题不能只含空白字符。")
         if self.source_mode == "undetermined" and not self.clarification:
             raise ValueError("来源未确定时必须询问。")
-        # 对话和追问不执行技能。用户补充信息后，下一轮再根据当时的目录选择。
-        if self.source_mode == "chat" or self.clarification:
-            self.skill_id = None
         return self
 
 
 class RequestAnalysisResult(BaseModel):
     """分析调用的内部结果；失败时无计划，不能继续执行资料分支。"""
 
-    status: Literal["completed", "failed"] = Field(description="completed表示计划有效；failed表示分析未完成。")
-    plan: RequestAnalysis | None = Field(description="成功的计划；失败时为null。")
-    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "analysis_failed"] | None = Field(description="失败分类；成功时为null。")
+    status: Literal["completed", "skill_loaded", "failed"] = Field(description="completed 表示计划有效，skill_loaded 表示仅已读取技能入口，failed 表示分析或读取失败。")
+    plan: RequestAnalysis | None = Field(description="仅 completed 携带资料计划，技能读取和失败时为 null。")
+    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "analysis_failed"] | None = Field(description="失败分类，skill_read_failed 表示入口读取失败，成功时为 null。")
     message: str = Field(min_length=1, description="安全中文提示，不包含原始异常或用户数据。")

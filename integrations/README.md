@@ -96,5 +96,5 @@ Tavily 位于 web/tavily，实现 WebSearchClient。Tavily使用现有httpx访�
 
 ### 内置技能读取
 
-skills/local_skill_resource_reader.py 校验技能入口及资源位置，只读 references 和 templates 内的受限文本。
-选中技能后由 agents/materials/skill_agent.py 逐轮读取。通用网页流程仍使用访问授权。详见[调试说明](../docs/调试/接口调试说明.md#访问授权)。
+skills/local_skill_reader.py 统一校验技能入口及资源位置，默认读 SKILL.md，按需读 references 和 templates 内的受限文本。
+主 Agent 只允许模型请求一次 SKILL.md，附属读取未接入对话。通用网页流程仍使用访问授权。详见[调试说明](../docs/调试/接口调试说明.md#访问授权)。

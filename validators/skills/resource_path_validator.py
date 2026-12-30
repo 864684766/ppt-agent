@@ -8,6 +8,9 @@ _RESOURCE = re.compile(r"(?:references|templates)/(?:[\w-][\w. -]*/)*[\w-][\w. -
 
 def validate_resource_path(resource_path: str) -> str:
     """检查模型选择的相对路径，返回未改写的原值。文件存在性和链接检查留给磁盘适配器。"""
+    # 根目录只开放固定入口，其他文件必须属于许可的文本目录。
+    if resource_path == "SKILL.md":
+        return resource_path
     if len(resource_path) > 240 or not _RESOURCE.fullmatch(resource_path):
         raise ValueError("资源必须是 references 或 templates 中的 .md 或 .txt 相对路径。")
     for part in resource_path.split("/"):
