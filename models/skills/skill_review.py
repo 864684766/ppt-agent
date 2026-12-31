@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from models.skills.skill_decision import SkillNextAction
+from models.skills.skill_decision import SkillNextAction, SkillToolCall
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,6 @@ class PendingSkillReview:
     """本次待审核的提议副本，不能直接作为执行许可。"""
 
     skill_id: str  # 已选技能编号，仅用于隔离审批范围，不参与能力匹配。
-    action: SkillNextAction  # 已校验的操作及参数，仅在进程内保留。
+    action: SkillNextAction | SkillToolCall  # 已校验的操作及参数，仅在进程内保留。
     accesses: tuple[SkillAccess, ...]  # 暂停时的访问项，恢复时重新核对。
     approved: frozenset[str] = frozenset()  # 仅当前操作已逐项确认的范围。

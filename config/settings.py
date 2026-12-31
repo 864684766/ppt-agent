@@ -154,8 +154,8 @@ class Settings(BaseSettings):
     def validate_skill_operations(cls, operations: tuple[SkillOperation, ...]) -> tuple[SkillOperation, ...]:
         """拒绝重复或保留名称，避免同名操作对应多种审核方式。"""
         names = {item.name for item in operations}
-        if "finish" in names or len(names) != len(operations):
-            raise ValueError("技能操作名不得重复或使用 finish。")
+        if names & {"finish", "read_skill"} or len(names) != len(operations):
+            raise ValueError("技能操作名不得重复或使用 finish、read_skill。")
         return operations
 
     # 网页资料收集默认值；由宿主传入工作流，单次调用可覆盖。

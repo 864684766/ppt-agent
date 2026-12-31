@@ -25,7 +25,7 @@ from agents.materials.material_summary_agent import MaterialSummaryAgent, Materi
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from agents.materials.skill_agent import SkillAgent, SkillCallLimitReached
 from models.interaction.ask_user_contract import AskUserInput
-from models.skills.skill_decision import SkillActivation, SkillNextAction
+from models.skills.skill_decision import SkillActivation, SkillNextAction, SkillToolCall
 from workflows.materials.conversation_workflow.skill_review import AccessResolver, SkillReview, resolve_access
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from openai import LengthFinishReasonError
@@ -297,21 +297,54 @@ class ConversationWorkflow:
         """
         notify_progress("analyze")
         outcome = await self._analyze_request(state)
-        skill_question_id = None
         if isinstance(outcome, SkillActivation):
-            # 技能前置问答和缺参追问共用同一份快照。已回答或中止的提议不进入检查点。
             activation = replace(outcome, user_inputs=tuple(state["user_inputs"]))
-            outcome, action = await self._decide_skill(activation)
-            if action is not None:
-                # 审核以图状态为准，模型任务快照不参与权限判断。
+            return await self._run_skill(state, activation)
+        return self._analysis_result(state, outcome)
+
+    async def _run_skill(self, state: MaterialCollectionState, activation: SkillActivation,
+                         approved: SkillToolCall | None = None) -> dict:
+        """从入口或已获准的原请求继续，直到交付、暂停或失败。每次新调用都重新审核。"""
+        try:
+            if self._skill_agent is None:
+                raise RuntimeError("未配置技能决策组件。")
+            while True:
+                if approved is not None:
+                    # 仅从审核出口获取原调用，保留新增结果用于下一步决策和追问。
+                    notify_progress("search")
+                    activation = await self._skill_agent.execute_approved(approved)
+                notify_progress("skill")
+                paths, action = await self._skill_agent.decide(activation)
+                outcome = self._skill_outcome(activation, paths, action)
+                if isinstance(action, AskUserInput) or action.operation == "finish":
+                    break
                 review = self._skill_review.start(state, activation.entry["skill_id"], action)
-                return {"analysis": outcome.model_dump(), **review}
-            if outcome.plan and outcome.plan.clarification:
-                skill_question_id = uuid4().hex
-                self._pending_skills[skill_question_id] = activation
-                # 避免无人回答的问题长期占用内存。淘汰后仍可从完整问答重新分析。
-                if len(self._pending_skills) > 32:
-                    self._pending_skills.popitem(last=False)
+                if not isinstance(review, SkillToolCall):
+                    # 未批准、审核失败或仅支持提议的操作立即结束本轮。
+                    return {"analysis": outcome.model_dump(), **review}
+                approved = review
+        except SkillCallLimitReached as error:
+            # 预算由部署方设置，单独报告以便定位。
+            logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
+            outcome = RequestAnalysisResult(status="failed", plan=None, error_code="skill_call_limit",
+                message="已达到技能模型调用上限，尚未完成决策。请检查 SKILL_MAX_MODEL_CALLS 配置。")
+        except Exception as error:
+            logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
+            outcome = RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
+                                         message="技能决策未完成，请检查技能资源路径和工具请求。")
+        # 普通追问和最终答复不能携带上一张授权卡片的范围。
+        question_id = None
+        if outcome.plan and outcome.plan.clarification:
+            question_id = uuid4().hex
+            self._pending_skills[question_id] = activation
+            if len(self._pending_skills) > 32:
+                self._pending_skills.popitem(last=False)
+        return {"permission_scope": None, "question_kind": None, "skill_question_id": None,
+                **self._analysis_result(state, outcome, question_id)}
+
+    def _analysis_result(self, state: MaterialCollectionState, outcome: RequestAnalysisResult,
+                         skill_question_id: str | None = None) -> dict:
+        """将普通计划或技能答复转换为图更新，追问时沿用技能快照编号。"""
         data = outcome.model_dump()
         # 决策失败或仍需外部操作时，不进入资料流程。
         if outcome.status != "completed" or outcome.plan is None:
@@ -362,7 +395,8 @@ class ConversationWorkflow:
         if pending and not state["file_name"]:
             task = {**pending.task, "message": self._turn_question(state, for_analysis=True),
                     "allow_web": state["allow_web"]}
-            return replace(pending, task=task)
+            # 用户主动补充条件开始新的决策轮次，保留已完成的工具结果。
+            return replace(pending, task=task, model_calls=0)
         # 只匹配本轮用户原话。提供了明确对象、点选选项或上传资料时照常分析。
         if not state["file_name"] and re.fullmatch(
             r"(?:请)?(?:帮我|给我)?(?:整理|做|生成|列)(?:一下|成|出)?(?:一份|一个|个)?\s*(?:PPT\s*)?大纲(?:吧|一下)?[。？?！!]*",
@@ -374,35 +408,21 @@ class ConversationWorkflow:
             message=self._turn_question(state, for_analysis=True), has_file=state["file_name"] is not None,
             allow_web=state["allow_web"], previous_points=tuple(item["content"] for item in state["prior_inputs"]))
 
-    async def _decide_skill(self, activation: SkillActivation) -> tuple[RequestAnalysisResult, SkillNextAction | None]:
-        """将已读取的技能及任务交给 SkillAgent。返回公开摘要和内部提议，追问或失败时不进入审核。"""
-        notify_progress("skill")
-        try:
-            if self._skill_agent is None:
-                raise RuntimeError("未配置技能决策组件。")
-            paths, action = await self._skill_agent.decide(activation)
-            if isinstance(action, AskUserInput):
-                # 复用普通澄清的选项校验与暂停节点，答案不能授予网络或文件权限。
-                plan = RequestAnalysis(source_mode="undetermined", clarification=action.question, options=action.options)
-                return RequestAnalysisResult(status="completed", error_code=None, message=action.reason, plan=plan), None
-        except SkillCallLimitReached as error:
-            # 预算由部署方设置，单独报告以便定位。
-            logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
-            return RequestAnalysisResult(status="failed", plan=None, error_code="skill_call_limit",
-                message="已达到技能模型调用上限，尚未完成决策。请检查 SKILL_MAX_MODEL_CALLS 配置。"), None
-        except Exception as error:
-            logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
-            return RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
-                                         message="技能决策未完成，请检查技能资源路径和工具请求。"), None
-        if action.operation == "finish":
+    def _skill_outcome(self, activation: SkillActivation, paths: list[str],
+                       action: SkillNextAction | SkillToolCall | AskUserInput) -> RequestAnalysisResult:
+        """将已读路径和模型决定转换为公开摘要，追问和直接回复复用已有计划。"""
+        if isinstance(action, AskUserInput):
+            plan = RequestAnalysis(source_mode="undetermined", clarification=action.question, options=action.options)
+            return RequestAnalysisResult(status="completed", error_code=None, message=action.reason, plan=plan)
+        if isinstance(action, SkillNextAction) and action.operation == "finish":
             # 无需外部访问时直接交付技能回答，复用现有对话出口，不额外调用总结模型。
             return RequestAnalysisResult(status="completed", plan=RequestAnalysis(
-                source_mode="chat", reply=action.answer), error_code=None, message="技能已完成回答。"), None
+                source_mode="chat", reply=action.answer), error_code=None, message="技能已完成回答。")
         # 只公开操作名称，不将外部请求参数或凭据发送给客户端。
         rule = self._skill_agent.operations.get(action.operation)
         notice = f"下一步建议{rule.label}，尚未执行。" if rule else "操作未启用。"
         return RequestAnalysisResult(status="skill_decided", plan=None, error_code=None,
-            message=f"已读取 {activation.entry['skill_id']} 的 {'、'.join(paths)}。{notice}"), action
+            message=f"已读取 {activation.entry['skill_id']} 的 {'、'.join(paths)}。{notice}")
 
     @staticmethod
     def _select_topic_materials(state: MaterialCollectionState, plan: RequestAnalysis) -> dict:
@@ -579,16 +599,20 @@ class ConversationWorkflow:
 
 
 
-    def _ask(self, state: MaterialCollectionState) -> dict:
+    async def _ask(self, state: MaterialCollectionState) -> dict:
         """参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。"""
         data = state["waiting_question"]
         if not data:
             raise ValueError("没有等待回答的问题。")
         answer = ask_user(UserQuestion(**{**data, "options": tuple(data["options"])}))
         if state["permission_scope"]:
-            # 普通网页恢复检索节点，技能只恢复原审核，不重跑意图分析。
+            # 普通网页恢复检索节点，技能恢复原审核或已批准的调用，不重跑意图分析。
             if state["permission_scope"] != WEB_SCOPE:
-                return self._skill_review.resume(state, answer)
+                review = self._skill_review.resume(state, answer)
+                if isinstance(review, SkillToolCall):
+                    # 中断已恢复并消费原卡片，不能把这次许可沿用到新调用。
+                    return await self._run_skill({**state, "permission_scope": None}, review.activation, review)
+                return review
             return permission_answer(state, answer)
         # 需求澄清的自由回答补入问题，再让路由回到分析节点。
         if state["question_kind"] == "clarification":

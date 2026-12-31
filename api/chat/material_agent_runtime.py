@@ -94,6 +94,8 @@ class MaterialAgentRuntime:
             model=model, read_skill=read_skill,
             # 由同一份启动配置生成模型操作选项和运行时审核规则。
             operations=self._settings.skill_operations,
+            # 借用已有搜索工具及其固定服务地址，模型不能另选主机或读取密钥。
+            search_tool=search_tool, search_endpoint=self._settings.tavily_search_url,
             max_model_calls=self._settings.skill_max_model_calls,
             prompt=(prompt_directory / "materials/skill_agent.md").read_text(encoding="utf-8"),
         )

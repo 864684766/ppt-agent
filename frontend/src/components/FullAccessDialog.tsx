@@ -38,7 +38,7 @@ export function FullAccessDialog({ busy, error, onCancel, onConfirm }: FullAcces
       {/* 技能当前只做权限审核，避免让用户误以为批准后就会真实执行。 */}
       <div className="full-access-capabilities">
         <div className="full-access-capability"><Globe className="capability-web" size={23} aria-hidden="true" />
-          <div><strong>联网与技能调用</strong><p>网页搜索可能发送附件要点。技能命令、脚本、API 和 MCP 调用自动通过审核，当前不执行。</p></div>
+          <div><strong>联网与技能调用</strong><p>网页和技能搜索会直接发送搜索词，可能含附件要点。技能命令、脚本、API 和 MCP 目前只审核，不执行。</p></div>
         </div>
         <div className="full-access-capability"><FolderOpen className="capability-files" size={23} aria-hidden="true" />
           <div><strong>外部文件与文件夹</strong><p>自动批准读取、新建、修改和删除文件。当前技能仅审核，不操作文件。</p></div>

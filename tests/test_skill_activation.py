@@ -424,3 +424,141 @@ async def test_skill_question_then_direct_answer(tmp_path, via_chat):
     assert done["status"] == "completed" and done["message"] == answer and not done["waiting_question"]
     assert done["analysis"]["plan"]["reply"] == answer and reader.read.call_count == 2
     main.bind_tools.return_value.ainvoke.assert_awaited_once()
+
+
+def build_search_graph(tmp_path, replies, *, budget=0):
+    """通过真实搜索工具和图验证授权分派，默认只替换供应商及模型。"""
+    from tools.web.search_web_tool import create_search_web_tool
+    from models.web.web_search_candidate import WebSearchCandidate
+
+    agent, main, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    client = AsyncMock()
+    client.search.return_value = (WebSearchCandidate(
+        candidate_id="one", title="公开资料", url="https://example.org/source", snippet="仅供模型读取的摘要"),)
+    model = Mock()
+    invoke = AsyncMock(side_effect=replies)
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(model=model, prompt="按说明检索", read_skill=create_read_skill_tool(reader=reader),
+                       operations=default_operations(), search_tool=create_search_web_tool(client=client),
+                       search_endpoint="https://search.example.org/query", max_model_calls=budget)
+    # 真实工具使用原参数契约，不能通过提议枚举绕开参数校验。
+    definitions = [convert_to_openai_tool(item)["function"] for item in model.bind_tools.call_args.args[0]]
+    assert definitions[-1]["name"] == "search_web"
+    assert "query" in definitions[-1]["parameters"]["properties"]
+    assert "search_web" not in definitions[1]["parameters"]["properties"]["operation"]["enum"]
+    graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                 file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    return graph, main, reader, invoke, client
+
+
+@pytest.mark.asyncio
+async def test_search_authorization_and_feedback(tmp_path):
+    """先读参考再发起两次不同查询，每次批准只执行一次，消息编号与真实结果一一配对。"""
+    graph, main, reader, invoke, client = build_search_graph(tmp_path, [
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref"),
+        skill_call("search_web", {"query": "公开资料一", "max_results": 1}, "first"),
+        skill_call("search_web", {"query": "公开资料二"}, "second"),
+        skill_call("SkillNextAction", {"operation": "finish", "answer": "整理完成"}, "done"),
+    ])
+    folder = tmp_path / "travel" / "references"
+    folder.mkdir()
+    (folder / "search.md").write_text("分两次检索公开资料", encoding="utf8")
+    state = await graph.run(thread_id="queries", question="根据说明查找资料")
+    for index in range(2):
+        card = state["waiting_question"]
+        assert state["status"] == "awaiting_user" and "search.example.org" in card["question"]
+        assert state["permission_scope"].startswith("search:skill:")
+        assert client.search.await_count == index and invoke.await_count == index + 2
+        assert "仅供模型读取的摘要" not in str(state) and "公开资料一" not in str(state)
+        state = await graph.answer(thread_id="queries", question_id=card["question_id"],
+                                   answer="允许一次", permission_only=True)
+        with pytest.raises(ValueError):
+            await graph.answer(thread_id="queries", question_id=card["question_id"], answer="允许一次")
+    assert state["message"] == "整理完成" and state["permission_scope"] is None
+    assert [item.kwargs["query"] for item in client.search.await_args_list] == ["公开资料一", "公开资料二"]
+    messages = invoke.await_args.args[0]
+    assert json.loads(messages[1].content)["references"] == {"references/search.md": "分两次检索公开资料"}
+    assert [m.tool_call_id for m in messages if isinstance(m, ToolMessage)] == ["first", "second"]
+    assert json.loads(messages[-1].content)["items"][0]["snippet"] == "仅供模型读取的摘要"
+    main.bind_tools.return_value.ainvoke.assert_awaited_once()
+    assert reader.read.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["denied", "forbidden", "budget", "invalid"])
+async def test_search_not_dispatched(tmp_path, mode):
+    """拒绝、禁网、预算不够、无效参数均不得发请求。"""
+    graph, _, _, invoke, client = build_search_graph(tmp_path, [
+        skill_call("search_web", {"query": "" if mode == "invalid" else "公开检索"}, "one"),
+    ], budget=1 if mode == "budget" else 0)
+    state = await graph.run(thread_id="stop", question="查资料", allow_web=False if mode == "forbidden" else None,
+                            access_permissions={"full_access": mode != "denied"})
+    if mode == "denied":
+        state = await graph.answer(thread_id="stop", question_id=state["waiting_question"]["question_id"],
+                                   answer="不允许")
+        assert "拒绝" in state["message"]
+    else:
+        assert state["status"] == "interrupted"
+    client.search.assert_not_awaited()
+    invoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_search_failure_then_ask(tmp_path, caplog):
+    """真实工具异常只回传安全错误，普通续答不重复执行。"""
+    from domain.web.web_search_contract import WebSearchError
+
+    graph, _, _, invoke, client = build_search_graph(tmp_path, [
+        skill_call("search_web", {"query": "公开检索"}, "one"),
+        skill_call("AskUserInput", {"question": "能否提供资料？", "reason": "检索失败。"}, "ask"),
+        skill_call("SkillNextAction", {"operation": "finish", "answer": "依据补充资料整理"}, "finish"),
+    ])
+    client.search.side_effect = WebSearchError("不应泄露的异常文本")
+    state = await graph.run(thread_id="failed", question="查资料", access_permissions={"full_access": True})
+    assert state["status"] == "awaiting_user" and state["permission_scope"] is None
+    reply = invoke.await_args.args[0][-1]
+    assert reply.status == "error" and "不应泄露" not in reply.content + caplog.text
+    done = await graph.run(thread_id="continue", question="改用我的资料", previous_task_id="failed")
+    assert done["message"] == "依据补充资料整理"
+    assert invoke.await_args.args[0][-1].status == "error"
+    client.search.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_skill_search_does_not_repeat(tmp_path):
+    """模型换编号再次提交相同参数时，已有授权也不能造成重复请求。"""
+    graph, _, _, _, client = build_search_graph(tmp_path, [
+        skill_call("search_web", {"query": "同一主题"}, "a"),
+        skill_call("search_web", {"query": "同一主题", "max_results": 5}, "b"),
+    ])
+    done = await graph.run(thread_id="duplicate", question="查资料", access_permissions={"full_access": True})
+    assert done["status"] == "interrupted" and done["analysis"]["error_code"] == "skill_decision_failed"
+    client.search.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_skill_search(tmp_path, caplog):
+    """取消搜索时保留取消日志及上级关联，不把取消当作返回结果送回模型。"""
+    import asyncio
+
+    caplog.set_level("INFO")
+    graph, _, _, invoke, client = build_search_graph(tmp_path, [
+        skill_call("search_web", {"query": "不得记录的关键词"}, "cancel"),
+    ])
+    started = asyncio.Event()
+
+    async def slow_search(**kwargs):
+        """模拟已发出但尚未返回的请求，由外层取消整轮任务。"""
+        started.set()
+        await asyncio.Event().wait()
+
+    client.search.side_effect = slow_search
+    task = asyncio.create_task(graph.run(thread_id="cancel", question="查资料", access_permissions={"full_access": True}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    invoke.assert_awaited_once()
+    assert "event=cancelled operation=agent.SkillAgent.execute_approved" in caplog.text
+    assert "parent_operation_id=" in caplog.text and "不得记录的关键词" not in caplog.text

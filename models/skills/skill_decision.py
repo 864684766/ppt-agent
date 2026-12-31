@@ -14,14 +14,25 @@ class SkillOperation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$", description="模型使用的唯一操作名，不能为 finish。")
-    kind: Literal["file", "network", "command", "script", "mcp"] = Field(
-        description="选择本地文件、网络接口、命令、内置脚本或 MCP 工具的目标校验与审核逻辑。")
+    kind: Literal["file", "network", "command", "script", "mcp", "search"] = Field(
+        description="search 为宿主提供的真实网页搜索，其余类型仅审核文件、网络接口、命令、脚本或 MCP 提议。")
     label: str = Field(min_length=1, max_length=48, description="模型和用户看到的操作名称，不授予权限。")
 
 
 @dataclass(frozen=True)
+class SkillToolResult:
+    """已完成的一次工具交互，供技能模型继续决策，不进入 HTTP 响应或图检查点。"""
+
+    call_id: str  # 原始调用编号，用于配对工具消息。
+    operation: str  # 实际绑定的工具名。
+    arguments: dict[str, object]  # 通过工具输入契约校验的参数。
+    content: str  # 工具公开输出的 JSON 或安全错误说明。
+    failed: bool  # 失败时不把空结果视为成功。
+
+
+@dataclass(frozen=True)
 class SkillActivation:
-    """主 Agent 交给 SkillAgent 的本轮快照，仅在技能决策与参数追问期间使用。"""
+    """主 Agent 交给 SkillAgent 的本轮快照，用于决策、追问与授权后继续执行。"""
 
     # 不含技能目录的原始任务，包括消息、来源限制、日期和历史摘录。
     task: dict[str, object]
@@ -31,6 +42,21 @@ class SkillActivation:
     references: dict[str, str] = field(default_factory=dict)
     # 仅包含用户输入，排除助手提问和参考资料，供条件原文核对。
     user_inputs: tuple[str, ...] = ()
+    # 续答或工具执行后复用结果，防止重新搜索或丢失来源。
+    results: tuple[SkillToolResult, ...] = ()
+    # 在同一轮的工具调用之间累计模型调用次数，不能通过执行工具重置预算。
+    model_calls: int = 0
+
+
+@dataclass(frozen=True)
+class SkillToolCall:
+    """宿主已绑定的真实工具请求。审核时保存原参数和技能现场，不能由模型指定端点。"""
+
+    operation: str  # 已绑定的工具名称。
+    target: str  # 服务端注入的固定目标。
+    arguments: dict[str, object]  # 工具输入模型校验后的参数。
+    call_id: str  # 模型请求编号。
+    activation: SkillActivation  # 仅在进程内保留的原始任务和已读资源。
 
 
 class SkillParameter(BaseModel):
