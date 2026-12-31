@@ -386,14 +386,14 @@ class ConversationWorkflow:
                 plan = RequestAnalysis(source_mode="undetermined", clarification=action.question, options=action.options)
                 return RequestAnalysisResult(status="completed", error_code=None, message=action.reason, plan=plan), None
         except SkillCallLimitReached as error:
-            # 预算由部署方设置，与技能引用是否合法无关，单独报告以便定位。
+            # 预算由部署方设置，单独报告以便定位。
             logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
             return RequestAnalysisResult(status="failed", plan=None, error_code="skill_call_limit",
                 message="已达到技能模型调用上限，尚未完成决策。请检查 SKILL_MAX_MODEL_CALLS 配置。"), None
         except Exception as error:
             logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
             return RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
-                                         message="技能决策未完成，请检查技能引用和工具请求。"), None
+                                         message="技能决策未完成，请检查技能资源路径和工具请求。"), None
         if action.operation == "finish":
             # 无需外部访问时直接交付技能回答，复用现有对话出口，不额外调用总结模型。
             return RequestAnalysisResult(status="completed", plan=RequestAnalysis(

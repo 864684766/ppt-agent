@@ -28,7 +28,7 @@ class LocalSkillReader:
     def read(self, *, skill_id: str, resource_path: str = "SKILL.md") -> str:
         """读取一个技能内的相对文本资源。
 
-        skill_id来自技能发现结果，resource_path 默认为入口，附属路径由技能说明给出，读取失败抛出 SkillReadError。
+        skill_id来自技能发现结果，resource_path 默认为入口，附属路径相对于技能根目录，读取失败抛出 SkillReadError。
         绝对路径、父目录跳转、链接文件和非文本后缀都会拒绝，避免模型借此访问技能目录外的文件。
         """
         try:

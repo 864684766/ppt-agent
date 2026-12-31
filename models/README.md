@@ -121,7 +121,7 @@ LocalSkillCatalog扫描项目根目录skills/，parse_skill_metadata创建SkillS
 
 ## 技能完整读取（2026-11-04）
 
-ReadSkillInput 由运行时校验 skill_id 和可选 resource_path（默认 SKILL.md）；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。入口含 YAML 头部，附属文件按需读取 references、templates 文本和 scripts 源码，最多 64 KiB，不执行脚本。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
+ReadSkillInput 由运行时校验 skill_id 和可选 resource_path（默认 SKILL.md）；LocalSkillReader通过SkillReader协议返回普通str，工具显式组装ReadSkillOutput（skill_id/resource_path/content）。输入来源为list_skills编号，输出供模型阅读，不含本机绝对路径。入口含 YAML 头部，附属路径相对于技能根目录，无须匹配正文。按需读取 references、templates 文本和 scripts 源码，最多 64 KiB，不执行脚本。共享头部读取位于integrations/skills/skill_header_reader.py。详见[read_skill调试说明](../docs/调试/read_skill调试说明.md)。
 
 ## 模板结构数据流（2026-11-04）
 

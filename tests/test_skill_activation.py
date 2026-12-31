@@ -45,14 +45,19 @@ def build_activation(tmp_path, calls):
 
 
 @pytest.mark.asyncio
-async def test_progressive_skill_decision(tmp_path, monkeypatch):
-    """主模型一次选中，技能模型按真实引用读取参考与脚本，提议后停止。"""
+@pytest.mark.parametrize("instructions", [
+    "先读 scripts/query.py",
+    "python ${SKILL_ROOT}/scripts/query.py",
+    "按任务需要读取技能目录中的脚本。",
+])
+async def test_progressive_skill_decision(tmp_path, monkeypatch, instructions):
+    """相对路径、根目录占位符和未逐字列出路径的说明均可按需读取同一技能内的脚本。"""
     call = {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}
     agent, model, reader = build_activation(tmp_path, [call])
     folder = tmp_path / "travel"
     (folder / "references").mkdir()
     (folder / "scripts").mkdir()
-    (folder / "references/search.md").write_text("先读 scripts/query.py", encoding="utf8")
+    (folder / "references/search.md").write_text(instructions, encoding="utf8")
     (folder / "scripts/query.py").write_text("raise RuntimeError('只读源码')", encoding="utf8")
 
     async def decide(messages):
@@ -65,7 +70,7 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch):
             assert "scripts/query.py" not in last.content
             return skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref")
         if last.tool_call_id == "ref":
-            assert "scripts/query.py" in content["content"]
+            assert content["content"] == instructions
             return skill_call("read_skill", {"skill_id": "travel", "resource_path": "scripts/query.py"}, "src")
         assert last.tool_call_id == "src" and "只读源码" in content["content"]
         return skill_call("SkillNextAction", {"operation": "script", "target": "scripts/query.py",
@@ -142,7 +147,7 @@ async def test_missing_entry_after_discovery(tmp_path):
 @pytest.mark.parametrize("name, args", [
     ("read_skill", {"skill_id": "travel"}),
     ("read_skill", {"skill_id": "other", "resource_path": "references/search.md"}),
-    ("read_skill", {"skill_id": "travel", "resource_path": "references/unknown.md"}),
+    ("read_skill", {"skill_id": "travel", "resource_path": "references/../outside.md"}),
     ("SkillNextAction", {"operation": "script", "target": "scripts/unknown.py"}),
     # 空结束和把未执行的操作当成结果都应阻止。
     ("SkillNextAction", {"operation": "finish"}),
@@ -150,7 +155,7 @@ async def test_missing_entry_after_discovery(tmp_path):
     ("execute_command", {"command": "禁止直接运行"}),
 ])
 async def test_skill_rejects_invalid_requests(tmp_path, name, args):
-    """只让主 Agent 读取一次入口，拒绝重复入口、跨技能、无引用及未注册操作。"""
+    """只让主 Agent 读取一次入口，拒绝重复入口、跨技能、越界路径及未注册操作。"""
     agent, _, reader = build_activation(tmp_path, [
         {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
     activation = await agent.analyze(message="请读 references/unknown.md", has_file=False)

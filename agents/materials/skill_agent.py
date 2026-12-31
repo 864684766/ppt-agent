@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 from types import MappingProxyType
 
 from langchain_core.language_models import BaseChatModel
@@ -21,31 +20,23 @@ class SkillCallLimitReached(RuntimeError):
     """本次激活已用完显式配置的模型调用预算，尚未得到最终提议。"""
 
 
-def _check_reference(request: ReadSkillInput, skill_id: str, documents: dict[str, str]) -> None:
-    """根据本次入口编号和已读正文检查引用，拒绝跨技能、重复及凭空猜测的路径。"""
-    path = request.resource_path
-    if request.skill_id != skill_id:
-        raise ValueError("技能编号不符。")
-    # Windows 下文件名大小写不同也可能指向同一文件。只认可正文中的完整相对路径。
-    if any(path.casefold() == known.casefold() for known in documents):
-        raise ValueError("不能重复读取同一技能文件。")
-    reference = re.compile(r"(?<![\w./\\-])" + re.escape(path) + r"(?![\w./\\-])")
-    if not any(reference.search(content) for content in documents.values()):
-        raise ValueError("技能正文未引用该文件。")
-
-
 def _check_reads(calls: list[ToolCall], tool_name: str, skill_id: str,
                  documents: dict[str, str]) -> list[ReadSkillInput]:
-    """整批校验调用编号和引用。任何非法请求都在该批第一次读取前失败。"""
+    """读取前检查整批调用编号、技能归属及重复路径。文件是否可读由读取器判断。"""
     if any(call["name"] != tool_name or not call.get("id") for call in calls):
         raise ValueError("技能调用含未开放的工具或缺少编号。")
     if len({call["id"] for call in calls}) != len(calls):
         raise ValueError("同一批次的读取调用编号重复。")
     requests = [ReadSkillInput.model_validate(call["args"]) for call in calls]
-    if len({item.resource_path.casefold() for item in requests}) != len(requests):
-        raise ValueError("同一批次重复请求技能文件。")
+    # Windows 下路径大小写不同也可能指向同一文件。已读和同批请求统一去重。
+    seen = {path.casefold() for path in documents}
     for request in requests:
-        _check_reference(request, skill_id, documents)
+        if request.skill_id != skill_id:
+            raise ValueError("技能编号不符。")
+        path = request.resource_path.casefold()
+        if path in seen:
+            raise ValueError("不能重复读取同一技能文件。")
+        seen.add(path)
     return requests
 
 
