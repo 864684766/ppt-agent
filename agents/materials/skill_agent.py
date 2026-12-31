@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.tools import BaseTool
 
 from diagnostics.operation_logging import log_operation
+from models.interaction.ask_user_contract import AskUserInput
 from models.skills.read_skill_contract import ReadSkillInput
 from models.skills.skill_decision import SkillActivation, SkillNextAction, SkillOperation, build_action_model
 
@@ -49,7 +50,7 @@ def _check_reads(calls: list[ToolCall], tool_name: str, skill_id: str,
 
 
 def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, str],
-                       user_inputs: tuple[str, ...]) -> SkillNextAction | str:
+                       user_inputs: tuple[str, ...]) -> SkillNextAction | AskUserInput:
     """校验模型提交的单项提议。脚本必须来自当前技能已读源码，不在这里执行。"""
     # 约束跟随审核方式，给脚本改名也不能绕过已读源码校验。
     if action.subcommand and kind != "command":
@@ -64,7 +65,7 @@ def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, 
             supported.append(parameter)
         elif parameter.required:
             # 每次只询问首个缺项，缺参提议不会流入后续操作。
-            return f"请提供{parameter.label}。"
+            return AskUserInput(question=f"请提供{parameter.label}。", reason="需要补充技能参数。")
     return action.model_copy(update={"parameters": supported})
 
 
@@ -80,13 +81,13 @@ class SkillAgent:
         # 启动时只生成一次，工作流复用同一份不可变映射。
         self.operations = MappingProxyType({item.name: item for item in operations})
         self._action_model = build_action_model(operations)
-        self._model = model.bind_tools([read_skill, self._action_model])
+        self._model = model.bind_tools([read_skill, self._action_model, AskUserInput])
         self._read_skill = read_skill
         self._prompt = prompt
 
     @log_operation("agent.SkillAgent.decide")
-    async def decide(self, activation: SkillActivation) -> tuple[list[str], SkillNextAction | str]:
-        """从主 Agent 的入口快照开始，返回已读路径和下一项提议或必填项问题。预算耗尽、无效调用或读取失败向上传播。"""
+    async def decide(self, activation: SkillActivation) -> tuple[list[str], SkillNextAction | AskUserInput]:
+        """从主 Agent 的入口快照开始，返回已读路径和下一项提议或普通追问。预算耗尽、无效调用或读取失败向上传播。"""
         entry = activation.entry
         documents = {entry["resource_path"]: entry["content"], **activation.references}
         # 续答只补回已读内容，不重新调用读取工具。
@@ -104,11 +105,15 @@ class SkillAgent:
             if not isinstance(reply, AIMessage) or reply.invalid_tool_calls or not reply.tool_calls:
                 raise ValueError("技能模型未提出有效的读取或决策请求。")
             calls = reply.tool_calls
-            if len(calls) == 1 and calls[0]["name"] == SkillNextAction.__name__:
-                proposal = self._action_model.model_validate(calls[0]["args"])
-                kind = self.operations[proposal.operation].kind if proposal.operation != "finish" else "finish"
-                action = _validate_decision(proposal, kind, documents, activation.user_inputs)
-                if isinstance(action, str):
+            if len(calls) == 1 and calls[0]["name"] in {SkillNextAction.__name__, AskUserInput.__name__}:
+                # 技能的前置问答可以独立发生，无需构造一个虚假的外部操作。
+                if calls[0]["name"] == AskUserInput.__name__:
+                    action = AskUserInput.model_validate(calls[0]["args"])
+                else:
+                    proposal = self._action_model.model_validate(calls[0]["args"])
+                    kind = self.operations[proposal.operation].kind if proposal.operation != "finish" else "finish"
+                    action = _validate_decision(proposal, kind, documents, activation.user_inputs)
+                if isinstance(action, AskUserInput):
                     # 暂停时才保留附属文本，供同一个问题的回答复用。
                     activation.references.update({path: body for path, body in documents.items()
                                                   if path != entry["resource_path"]})

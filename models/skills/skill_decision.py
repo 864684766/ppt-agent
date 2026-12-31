@@ -46,11 +46,13 @@ class SkillParameter(BaseModel):
 
 
 class SkillNextAction(BaseModel):
-    """只提交下一项操作的提议，立即停止。不会运行命令、发送请求或授予权限。"""
+    """提交一项外部操作提议，或用 finish 返回可直接交付的答案。不会自行执行或授权。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     operation: str = Field(min_length=1, description="使用当前启用的操作名或 finish。")
+    answer: str = Field(default="", description=(
+        "仅 finish 时必填，按已读技能和用户要求写出可交付的完整正文。不得虚构外部结果，其他操作省略。"))
     target: str = Field(default="", max_length=1024, description=(
         "只填已读脚本相对路径、程序名、HTTP(S) 接口地址（不含凭据、查询串或片段）、MCP 工具名或本地绝对文件路径。禁止填写密钥及敏感查询参数。finish 时省略。"))
     subcommand: str = Field(default="", pattern=r"^[\w.-]*$", max_length=128,
@@ -66,10 +68,14 @@ class SkillNextAction(BaseModel):
 
     @model_validator(mode="after")
     def validate_action(self) -> "SkillNextAction":
-        """结束时不携带操作，其余提议必须指出具体目标。"""
+        """结束必须有实际正文；待审核的操作不能提前附带结果。"""
         if self.operation == "finish":
+            if not self.answer:
+                raise ValueError("结束决策必须提供可交付的答案。")
             if self.target or self.parameters or self.subcommand:
                 raise ValueError("结束决策不能携带目标或参数。")
+        elif self.answer:
+            raise ValueError("外部操作提议不能同时提交答案。")
         elif not self.target:
             raise ValueError("操作提议缺少目标。")
         return self
@@ -79,7 +85,7 @@ def build_action_model(operations: tuple[SkillOperation, ...]) -> type[SkillNext
     """按启动时的清单生成工具模型，模型看到的枚举与实际校验使用同一个类型。"""
     names = tuple(item.name for item in operations) + ("finish",)
     descriptions = [f"{item.name} 为{item.label}（{item.kind}）" for item in operations]
-    descriptions.append("finish 表示无需外部操作")
+    descriptions.append("finish 表示无需外部操作且已在 answer 提供完整答案")
     # create_model 继承公共字段及校验，仅将 operation 收窄为本次启用的名称。
     return create_model("SkillNextAction", __base__=SkillNextAction,
                         operation=(Literal[names], Field(description="。".join(descriptions))))

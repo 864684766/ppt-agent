@@ -34,7 +34,7 @@
 | 文档读取 | 正文块、读取结果、读取规模限制 | DocumentBlock、DocumentContent、DocumentReadLimits | [document_content.py](documents/document_content.py) |
 | 健康检查 | HTTP 健康响应 | HealthResponse | [health_response.py](health/health_response.py) |
 | 人工交互 | 预留问题正文（未接线） | UserQuestion | [user_question.py](interaction/user_question.py) |
-| 人工交互 | 预留提问输入输出（工具已移除） | AskUserInput、AskUserOutput | [ask_user_contract.py](interaction/ask_user_contract.py) |
+| 人工交互 | 技能普通追问 | AskUserInput | [ask_user_contract.py](interaction/ask_user_contract.py) |
 
 ## 一条资料与三种不同用途
 
@@ -145,11 +145,9 @@ Gotenberg转换（2026-11-05）：输入pptx_bytes: bytes及file_name: str，输
 
 request_id、operation_id等是diagnostics管理的运行上下文与日志摘要，不是业务实体或LangGraph状态，不新建数据模型。HTTP响应头X-Request-ID仅用于查日志；字段解释见[字段清单](../docs/Store清单.html)及[日志说明](../docs/调试/日志使用说明.md)。本次未改变工具输入输出字段。
 
-## 人工提问数据定义（2026-11-05，仅预留）
+## 人工提问数据定义
 
-按用户决定移除ask_user工具、内存收集器与对应测试。仅保留UserQuestion、AskUserInput、AskUserOutput及其共享字段校验，当前没有实际创建/提交/存储/回答流程。UserQuestion.question_id只要求非空字符串，未来由实际接入方分配，不限制UUID格式或提前冻结图状态。
-
-这些类型不会自动提问、显示界面或暂停程序；后续在子智能体与LangGraph开发中讨论真实交互，再决定如何复用字段。无新增环境变量或依赖，字段说明见[Store清单](../docs/Store清单.html)。
+SkillAgent 使用 AskUserInput 接收模型提出的普通问题（question、reason、options）。对话工作流生成编号，复用 UserQuestion 与 ask 节点等待回答。用户可选选项或自由输入，问题不携带权限范围。
 
 ## 对话附件读取（2026-11-05）
 
@@ -179,7 +177,7 @@ request_id、operation_id等是diagnostics管理的运行上下文与日志摘�
 
 网页内容包含最多100条静态链接links；ResearchState的max_pages限制读取次数，effective_count统计模型要点引用的来源数，summary.follow_links记录已读页面编号及其实际链接。该计数不保证事实可靠，也不保证识别语义转载。
 
-通用问询：UserQuestion由宿主创建并在进入中断节点前保存；workflows/interaction/ask_user.py输出问题数据并校验恢复时的question_id和answer。ask_user_contract.py仍为模型工具预留契约，当前不是已接入的Agent工具。终端演示见examples/ask_user_demo.py。
+通用问询：UserQuestion由宿主创建并在进入中断节点前保存；workflows/interaction/ask_user.py输出问题数据并校验恢复时的question_id和answer。ask_user_contract.py 定义技能普通追问契约。终端演示见examples/ask_user_demo.py。
 
 询问演示的图状态使用列表保存options，恢复后构造UserQuestion时转成tuple；LangGraph检查点反序列化不应被假定会保留tuple。
 
@@ -246,7 +244,7 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 RequestAnalysisResult 由需求分析 Agent 或对话工作流生成，聊天接口使用。completed 携带 plan，skill_decided 表示技能已决策，failed 表示失败，后两种 plan 为 null。入口读取失败为 skill_read_failed，显式模型预算耗尽为 skill_call_limit，其他决策失败为 skill_decision_failed。
 
-[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters），SkillOperation 由 Settings 从 SKILL_OPERATIONS 加载，name、kind、label 分别定义操作名、审核方式和显示名。build_action_model 使用当前名称与 finish 生成 operation 枚举，审核复用同一清单。每个 SkillParameter 描述 label、required、quote 和按技能说明拆分的 tokens。SkillAgent 核对用户原话，缺必填时返回问题，外部操作进入审核。任务快照、技能正文、工具消息和提议参数均不写入图状态。
+[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters、answer），SkillOperation 由 Settings 从 SKILL_OPERATIONS 加载，name、kind、label 分别定义操作名、审核方式和显示名。build_action_model 使用当前名称与 finish 生成 operation 枚举，审核复用同一清单。每个 SkillParameter 描述 label、required、quote 和按技能说明拆分的 tokens。SkillAgent 核对用户原话，缺必填时返回问题，外部操作进入审核，finish 必须提供可直接显示的 answer。任务快照、技能正文、工具消息和提议参数均不写入图状态。
 
 [skill_review.py](skills/skill_review.py) 定义访问解析器创建的 SkillAccess 及工作流 SkillReview 创建并消费的 PendingSkillReview。后者持有原提议副本、待审访问和本次已确认范围。仅在进程内使用，客户端沿用授权问题字段。
 

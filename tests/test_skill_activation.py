@@ -90,7 +90,7 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch):
         for path in ("SKILL.md", "references/search.md", "scripts/query.py")]
     assert skill_model.bind_tools.return_value.ainvoke.await_count == 3
     definitions = [convert_to_openai_tool(tool)["function"] for tool in skill_model.bind_tools.call_args.args[0]]
-    assert [item["name"] for item in definitions] == ["read_skill", "SkillNextAction"]
+    assert [item["name"] for item in definitions] == ["read_skill", "SkillNextAction", "AskUserInput"]
     fields = definitions[1]["parameters"]["properties"]
     assert all(field["description"] for field in fields.values())
     # 验证模型实际收到的嵌套契约，保留数组约束并由当前技能决定传参方式。
@@ -144,6 +144,9 @@ async def test_missing_entry_after_discovery(tmp_path):
     ("read_skill", {"skill_id": "other", "resource_path": "references/search.md"}),
     ("read_skill", {"skill_id": "travel", "resource_path": "references/unknown.md"}),
     ("SkillNextAction", {"operation": "script", "target": "scripts/unknown.py"}),
+    # 空结束和把未执行的操作当成结果都应阻止。
+    ("SkillNextAction", {"operation": "finish"}),
+    ("SkillNextAction", {"operation": "command", "target": "demo", "answer": "编造的结果"}),
     ("execute_command", {"command": "禁止直接运行"}),
 ])
 async def test_skill_rejects_invalid_requests(tmp_path, name, args):
@@ -168,7 +171,7 @@ async def test_finish_without_extra_reads(tmp_path):
     assert activation.task["previous_point_samples"] == ["旧资料"] and activation.task["has_file"]
     model = Mock()
     model.bind_tools.return_value.ainvoke = AsyncMock(
-        return_value=skill_call("SkillNextAction", {"operation": "finish"}, "done"))
+        return_value=skill_call("SkillNextAction", {"operation": "finish", "answer": "按指南整理的内容"}, "done"))
     skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     paths, action = await skill.decide(activation)
     assert paths == ["SKILL.md"] and action.operation == "finish"
@@ -216,7 +219,7 @@ async def test_resource_count_independent_of_model_calls(tmp_path, monkeypatch, 
         payload = json.loads(messages[-1].content)
         content = payload.get("entry", payload)["content"]
         if not content:
-            return skill_call("SkillNextAction", {"operation": "finish"}, "done")
+            return skill_call("SkillNextAction", {"operation": "finish", "answer": "按指南整理的内容"}, "done")
         return AIMessage(content="", tool_calls=[
             {"id": path, "name": "read_skill", "args": {"skill_id": "travel", "resource_path": path}}
             for path in content.splitlines()[-1].split()])
@@ -239,7 +242,8 @@ async def test_resource_count_independent_of_model_calls(tmp_path, monkeypatch, 
         assert invoke.await_count == budget
         assert loaded == ["SKILL.md", *paths[:batch_size * budget]]
     else:
-        assert state["analysis"]["status"] == "skill_decided"
+        assert state["status"] == "completed"
+        assert state["message"] == "按指南整理的内容"
         assert invoke.await_count == len(batches) + 1
         assert loaded == ["SKILL.md", *paths]
 
@@ -366,7 +370,7 @@ def test_empty_and_invalid_operations(monkeypatch):
 
     monkeypatch.setenv("SKILL_OPERATIONS", "[]")
     model = build_action_model(default_operations())
-    assert model(operation="finish").operation == "finish"
+    assert model(operation="finish", answer="整理完成的正文").operation == "finish"
     with pytest.raises(ValidationError):
         model(operation="script", target="scripts/demo.py")
     rule = {"name": "download", "label": "下载", "kind": "network"}
@@ -374,3 +378,44 @@ def test_empty_and_invalid_operations(monkeypatch):
         monkeypatch.setenv("SKILL_OPERATIONS", json.dumps(rules))
         with pytest.raises(ValidationError):
             default_operations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_chat", [True, False])
+async def test_skill_question_then_direct_answer(tmp_path, via_chat):
+    """模拟任意技能先确认用户偏好再交付正文，两条续答路径都不重复匹配或发起授权。"""
+    agent, main, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    folder = tmp_path / "travel" / "references"
+    folder.mkdir()
+    (folder / "search.md").write_text("先确认出行偏好，按用户选择给出安排。", encoding="utf8")
+    question = {"question": "更喜欢哪种出行方式？", "reason": "用于安排路线。", "options": ["步行", "骑车"]}
+    answer = "上午沿河步行，下午在公园休息。"
+    model = Mock()
+    invoke = AsyncMock(side_effect=[
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref"),
+        skill_call("AskUserInput", question, "ask"),
+        skill_call("SkillNextAction", {"operation": "finish", "answer": answer}, "done"),
+    ])
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(model=model, operations=(), prompt="按指引行动", read_skill=create_read_skill_tool(reader=reader))
+    schema = convert_to_openai_tool(model.bind_tools.call_args.args[0][2])
+    print(json.dumps(schema, ensure_ascii=False), question)
+    assert all(field["description"] for field in schema["function"]["parameters"]["properties"].values())
+    graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                 file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    waiting = await graph.run(thread_id="trip", question="安排一天行程")
+    card = waiting["waiting_question"]
+    print(card)
+    assert invoke.await_count == 2 and waiting["status"] == "awaiting_user"
+    assert waiting["permission_scope"] is None and card["allow_free_text"]
+    assert all(card[key] == value for key, value in question.items())
+    if via_chat:
+        done = await graph.run(thread_id="follow", previous_task_id="trip", question="步行")
+    else:
+        done = await graph.answer(thread_id="trip", question_id=card["question_id"], answer="步行")
+    context = json.loads(invoke.await_args.args[0][1].content)
+    assert context["user_inputs"] == ["安排一天行程", "步行"] and "references/search.md" in context["references"]
+    assert done["status"] == "completed" and done["message"] == answer and not done["waiting_question"]
+    assert done["analysis"]["plan"]["reply"] == answer and reader.read.call_count == 2
+    main.bind_tools.return_value.ainvoke.assert_awaited_once()

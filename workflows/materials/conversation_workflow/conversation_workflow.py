@@ -24,6 +24,7 @@ from workflows.materials.material_collection_workflow import MaterialCollectionW
 from agents.materials.material_summary_agent import MaterialSummaryAgent, MaterialSummaryOutputError
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from agents.materials.skill_agent import SkillAgent, SkillCallLimitReached
+from models.interaction.ask_user_contract import AskUserInput
 from models.skills.skill_decision import SkillActivation, SkillNextAction
 from workflows.materials.conversation_workflow.skill_review import AccessResolver, SkillReview, resolve_access
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
@@ -114,6 +115,7 @@ class ConversationWorkflow:
             raise ValueError("任务编号已存在。")
         previous = await self._previous_materials(previous_task_id) if previous_task_id else {}
         # 原始输入单独保存，避免把拼接后的追问和选项误当作用户提供的正文。
+        selected_answer = question
         user_message = "" if question in previous.get("pending_options", []) else question
         if previous.get("clarification_question"):
             # 聊天框只传来本轮短答。先从上一轮检查点补齐问答，再初始化新状态，
@@ -123,6 +125,9 @@ class ConversationWorkflow:
             thread_id=thread_id, question=question, user_message=user_message, file_name=file_name, file_content=file_content,
             allow_web=allow_web, previous_materials=previous,
         )
+        # 选项文字是用户确认的技能答案，但不能作为用户新提交的大纲正文。
+        if previous.get("skill_question_id") and not user_message:
+            state["user_inputs"][-1] = selected_answer
         # 授权取自当前请求，不沿用上一轮检查点，避免用户清除设置后继续生效。
         state["access_permissions"] = access_permissions or {"full_access": False, "scopes": []}
         try:
@@ -294,10 +299,10 @@ class ConversationWorkflow:
         outcome = await self._analyze_request(state)
         skill_question_id = None
         if isinstance(outcome, SkillActivation):
-            # 只有缺少必填参数时保留快照。已回答或中止的提议不进入检查点。
+            # 技能前置问答和缺参追问共用同一份快照。已回答或中止的提议不进入检查点。
             activation = replace(outcome, user_inputs=tuple(state["user_inputs"]))
             outcome, action = await self._decide_skill(activation)
-            if action is not None and action.operation != "finish":
+            if action is not None:
                 # 审核以图状态为准，模型任务快照不参与权限判断。
                 review = self._skill_review.start(state, activation.entry["skill_id"], action)
                 return {"analysis": outcome.model_dump(), **review}
@@ -308,16 +313,17 @@ class ConversationWorkflow:
                 if len(self._pending_skills) > 32:
                     self._pending_skills.popitem(last=False)
         data = outcome.model_dump()
-        # 技能无需外部操作或决策失败时在此停止，不能转入通用资料或大纲流程。
+        # 决策失败或仍需外部操作时，不进入资料流程。
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message,
                     "waiting_question": None, "skill_question_id": None}
         plan = outcome.plan
         if plan.clarification:
             # 追问期间保留主题与资料。用户确认后再选择本轮资料。
-            question = {"question_id": skill_question_id or uuid4().hex, "question": plan.clarification, "reason": "需要补充信息后才能继续。",
+            reason = outcome.message if skill_question_id else "需要补充信息后才能继续。"
+            question = {"question_id": skill_question_id or uuid4().hex, "question": plan.clarification, "reason": reason,
                         "options": plan.options, "allow_free_text": True}
-            return {"analysis": data, "status": "awaiting_user", "message": plan.reply or "需要补充需求。",
+            return {"analysis": data, "status": "awaiting_user", "message": plan.reply or (reason if skill_question_id else "需要补充需求。"),
                     "skill_question_id": skill_question_id, "question_kind": "clarification", "waiting_question": question}
         if plan.source_mode == "chat":
             # 只有交互问答留在聊天区。正文由后续大纲节点产出。
@@ -375,6 +381,10 @@ class ConversationWorkflow:
             if self._skill_agent is None:
                 raise RuntimeError("未配置技能决策组件。")
             paths, action = await self._skill_agent.decide(activation)
+            if isinstance(action, AskUserInput):
+                # 复用普通澄清的选项校验与暂停节点，答案不能授予网络或文件权限。
+                plan = RequestAnalysis(source_mode="undetermined", clarification=action.question, options=action.options)
+                return RequestAnalysisResult(status="completed", error_code=None, message=action.reason, plan=plan), None
         except SkillCallLimitReached as error:
             # 预算由部署方设置，与技能引用是否合法无关，单独报告以便定位。
             logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
@@ -384,17 +394,13 @@ class ConversationWorkflow:
             logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
             return RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
                                          message="技能决策未完成，请检查技能引用和工具请求。"), None
-        if isinstance(action, str):
-            # 缺少业务参数沿用普通追问，回答不能授予文件或网络权限。
-            return RequestAnalysisResult(status="completed", error_code=None, message="需要补充技能参数。",
-                plan=RequestAnalysis(source_mode="undetermined", clarification=action)), None
-        # 模型提供的目标和参数只供本地断点查看，前端不会收到命令、地址或凭据。
         if action.operation == "finish":
-            notice = "未提出外部操作。"
-        else:
-            # 仅显示清单中的名称，未知操作由审核入口阻止。
-            rule = self._skill_agent.operations.get(action.operation)
-            notice = f"下一步建议{rule.label}，尚未执行。" if rule else "操作未启用。"
+            # 无需外部访问时直接交付技能回答，复用现有对话出口，不额外调用总结模型。
+            return RequestAnalysisResult(status="completed", plan=RequestAnalysis(
+                source_mode="chat", reply=action.answer), error_code=None, message="技能已完成回答。"), None
+        # 只公开操作名称，不将外部请求参数或凭据发送给客户端。
+        rule = self._skill_agent.operations.get(action.operation)
+        notice = f"下一步建议{rule.label}，尚未执行。" if rule else "操作未启用。"
         return RequestAnalysisResult(status="skill_decided", plan=None, error_code=None,
             message=f"已读取 {activation.entry['skill_id']} 的 {'、'.join(paths)}。{notice}"), action
 
