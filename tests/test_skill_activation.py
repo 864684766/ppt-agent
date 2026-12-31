@@ -10,13 +10,18 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from agents.materials.skill_agent import SkillAgent
 
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
-from config.settings import Settings
+from config.settings import PROJECT_ROOT, Settings
 from domain.skills.skill_reader_contract import SkillReadError
 from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
 from tools.skills.read_skill_tool import create_read_skill_tool
 from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
+
+
+def default_operations():
+    """仅加载内置操作清单，不使用开发者本机 .env。"""
+    return Settings(_env_file=PROJECT_ROOT / "config/skill_operations.env").skill_operations
 
 
 def skill_call(name, arguments, identifier):
@@ -69,13 +74,12 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch):
 
     skill_model = Mock()
     skill_model.bind_tools.return_value.ainvoke = AsyncMock(side_effect=decide)
-    skill_agent = SkillAgent(model=skill_model, prompt="决定下一步", read_skill=create_read_skill_tool(reader=reader))
+    # 模型和审核只读一次配置，同时覆盖显示名称。
+    monkeypatch.setenv("SKILL_OPERATIONS", '[{"name":"script","kind":"script","label":"测试操作名称"}]')
+    skill_agent = SkillAgent(operations=Settings(_env_file=None).skill_operations, model=skill_model, prompt="决定下一步", read_skill=create_read_skill_tool(reader=reader))
     web, summary, files = AsyncMock(), AsyncMock(), AsyncMock()
-    # 验证系统环境变量贯穿 Settings 与工作流，界面名称不影响模型操作类型。
-    monkeypatch.setenv("SKILL_ACTION_LABELS", '{"script":"测试操作名称"}')
     workflow = ConversationWorkflow(request_agent=agent, web_workflow=web,
-                                    file_workflow=files, summary_agent=summary, skill_agent=skill_agent,
-                                    skill_action_labels=Settings(_env_file=None).skill_action_labels)
+                                    file_workflow=files, summary_agent=summary, skill_agent=skill_agent)
     state = await workflow.run(thread_id="trip", question="安排旅行", allow_web=False)
     assert [tool.name for tool in model.bind_tools.call_args.args[0]] == ["read_skill"]
     invoke = model.bind_tools.return_value.ainvoke
@@ -87,12 +91,20 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch):
     assert skill_model.bind_tools.return_value.ainvoke.await_count == 3
     definitions = [convert_to_openai_tool(tool)["function"] for tool in skill_model.bind_tools.call_args.args[0]]
     assert [item["name"] for item in definitions] == ["read_skill", "SkillNextAction"]
-    assert all(field["description"] for field in definitions[1]["parameters"]["properties"].values())
+    fields = definitions[1]["parameters"]["properties"]
+    assert all(field["description"] for field in fields.values())
+    # 验证模型实际收到的嵌套契约，保留数组约束并由当前技能决定传参方式。
+    tokens = fields["parameters"]["items"]["properties"]["tokens"]
+    assert tokens["type"] == "array" and tokens["items"]["type"] == "string"
+    assert "当前已读技能" in tokens["description"] and "--format" not in tokens["description"]
     assert "内部参数占位" not in str(state) and "只读源码" not in str(state)
-    assert "建议测试操作名称" in state["message"]
+    assert "建议测试操作名称" in state["analysis"]["message"]
+    # 名称覆盖只影响展示，脚本调用仍需单独审核。
+    assert "测试操作名称" in state["waiting_question"]["question"]
+    assert state["permission_scope"].startswith("script:skill:")
     assert state["analysis"]["status"] == "skill_decided" and state["analysis"]["plan"] is None
-    assert state["status"] == "interrupted" and state["waiting_question"] is None
-    assert "SKILL.md" in state["message"] and "仅入口可见的内容" not in str(state)
+    assert state["status"] == "awaiting_user" and "scripts/query.py" in state["waiting_question"]["question"]
+    assert "SKILL.md" in state["analysis"]["message"] and "仅入口可见的内容" not in str(state)
     web.run.assert_not_awaited()
     files.run.assert_not_awaited()
     summary.summarize.assert_not_awaited()
@@ -141,7 +153,7 @@ async def test_skill_rejects_invalid_requests(tmp_path, name, args):
     activation = await agent.analyze(message="请读 references/unknown.md", has_file=False)
     model = Mock()
     model.bind_tools.return_value.ainvoke = AsyncMock(return_value=skill_call(name, args, "invalid"))
-    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     with pytest.raises(ValueError):
         await skill.decide(activation)
     reader.read.assert_called_once_with(skill_id="travel", resource_path="SKILL.md")
@@ -157,7 +169,7 @@ async def test_finish_without_extra_reads(tmp_path):
     model = Mock()
     model.bind_tools.return_value.ainvoke = AsyncMock(
         return_value=skill_call("SkillNextAction", {"operation": "finish"}, "done"))
-    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     paths, action = await skill.decide(activation)
     assert paths == ["SKILL.md"] and action.operation == "finish"
     model.bind_tools.return_value.ainvoke.assert_awaited_once()
@@ -171,7 +183,7 @@ async def test_skill_failure_does_not_fall_back_to_web(tmp_path, caplog):
         {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
     model = Mock()
     model.bind_tools.return_value.ainvoke = AsyncMock(return_value=AIMessage(content="未验证的航班占位"))
-    skill = SkillAgent(model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     web = AsyncMock()
     workflow = ConversationWorkflow(request_agent=agent, web_workflow=web, file_workflow=AsyncMock(),
                                     summary_agent=AsyncMock(), skill_agent=skill)
@@ -213,7 +225,7 @@ async def test_resource_count_independent_of_model_calls(tmp_path, monkeypatch, 
     model = Mock()
     invoke = AsyncMock(side_effect=decide)
     model.bind_tools.return_value.ainvoke = invoke
-    skill = SkillAgent(model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader),
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader),
                        max_model_calls=Settings(_env_file=None).skill_max_model_calls)
     workflow = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
                                     file_workflow=AsyncMock(), summary_agent=AsyncMock())
@@ -255,7 +267,7 @@ async def test_missing_skill_parameter_resumes_without_reread(tmp_path, via_chat
             {"label": "景点", "required": False, "quote": "酒店目的地", "tokens": ["--poi-name", "景区"]},
         ]}, "stop"),
     ])
-    skill = SkillAgent(model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader))
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="按需读取", read_skill=create_read_skill_tool(reader=reader))
     workflow = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
                                     file_workflow=AsyncMock(), summary_agent=AsyncMock())
     first = await workflow.run(thread_id="hotel", question="查酒店")
@@ -287,3 +299,78 @@ async def test_missing_skill_parameter_resumes_without_reread(tmp_path, via_chat
     assert context["user_inputs"] == ["查酒店", answer]
     main_model.bind_tools.return_value.ainvoke.assert_awaited_once()
     assert reader.read.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial, current, expected", [(False, True, False), (True, None, None), (None, False, False)])
+async def test_skill_network_constraint_after_clarification(tmp_path, initial, current, expected):
+    """澄清续答保留原禁网要求，也接受新的禁网要求。普通网页许可不授予技能联网权限。"""
+    agent, _, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    api = {"operation": "api", "target": "https://example.org/trips"}
+    model = Mock()
+    invoke = AsyncMock(side_effect=[
+        skill_call("SkillNextAction", {**api, "parameters": [{"label": "城市", "required": True}]}, "ask"),
+        skill_call("SkillNextAction", {**api, "parameters": [
+            {"label": "城市", "required": True, "quote": "东京", "tokens": ["东京"]}]}, "query"),
+    ])
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="依据说明决策", read_skill=create_read_skill_tool(reader=reader))
+    graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                 file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    await graph.run(thread_id="ask", question="查行程", allow_web=initial)
+    reply = await graph.run(thread_id="answer", question="东京", previous_task_id="ask", allow_web=current)
+    context = json.loads(invoke.await_args.args[0][1].content)
+    assert context["task"]["allow_web"] is expected and reply["allow_web"] is expected
+    if expected is False:
+        assert reply["status"] == "interrupted" and "禁止联网" in reply["message"]
+    else:
+        assert reply["status"] == "awaiting_user" and reply["permission_scope"].startswith("network:skill:")
+
+
+@pytest.mark.asyncio
+async def test_configured_operations_control_model_and_review(tmp_path, monkeypatch):
+    """系统清单整体替换默认值，新增文件操作可审核，删除的命令在两个入口都被拒绝。"""
+    from models.skills.skill_decision import SkillNextAction
+
+    monkeypatch.setenv("SKILL_OPERATIONS", '[{"name":"archive","kind":"file","label":"归档文件"}]')
+    agent, _, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    model = Mock()
+    invoke = AsyncMock(side_effect=[
+        skill_call("SkillNextAction", {"operation": "archive", "target": "E:/reports/a.txt"}, "archive"),
+        skill_call("SkillNextAction", {"operation": "command", "target": "removed"}, "removed"),
+    ])
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(operations=default_operations(), model=model, prompt="按说明操作",
+                       read_skill=create_read_skill_tool(reader=reader))
+    definition = convert_to_openai_tool(model.bind_tools.call_args.args[0][1])["function"]
+    assert definition["parameters"]["properties"]["operation"]["enum"] == ["archive", "finish"]
+    graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                 file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    waiting = await graph.run(thread_id="archive", question="归档文件")
+    assert waiting["permission_scope"] == "file:archive:E:/reports/a.txt"
+    assert "归档文件" in waiting["waiting_question"]["question"]
+    removed = await graph.run(thread_id="removed", question="调用命令")
+    assert removed["analysis"]["error_code"] == "skill_decision_failed"
+    # 即使适配器直接提交已删除操作，完全访问也不能重新启用它。
+    blocked = graph._skill_review.start({**waiting, "access_permissions": {"full_access": True}},
+        "travel", SkillNextAction(operation="command", target="removed"))
+    assert blocked["status"] == "interrupted" and "未启用" in blocked["message"]
+
+
+def test_empty_and_invalid_operations(monkeypatch):
+    """空清单只允许结束。拒绝重名、保留字及没有实现的审核方式。"""
+    from pydantic import ValidationError
+    from models.skills.skill_decision import build_action_model
+
+    monkeypatch.setenv("SKILL_OPERATIONS", "[]")
+    model = build_action_model(default_operations())
+    assert model(operation="finish").operation == "finish"
+    with pytest.raises(ValidationError):
+        model(operation="script", target="scripts/demo.py")
+    rule = {"name": "download", "label": "下载", "kind": "network"}
+    for rules in ([rule, rule], [{**rule, "name": "finish"}], [{**rule, "kind": "unknown"}]):
+        monkeypatch.setenv("SKILL_OPERATIONS", json.dumps(rules))
+        with pytest.raises(ValidationError):
+            default_operations()

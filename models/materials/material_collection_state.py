@@ -39,7 +39,7 @@ class MaterialCollectionState(TypedDict):
     prior_pages: list[dict[str, Any]]  # 之前已读网页的公开来源元数据，用于跨轮还原引用。
     file_sources: dict[str, str]  # 累计文件来源编号与文件名，用于区分多个附件的块编号。
     file_source_id: str | None  # 本轮附件来源编号；无新附件时为空。
-    allow_web: bool | None  # False 禁止检索，True 已授权，None 由本轮快照决定。
+    allow_web: bool | None  # False 禁止检索和技能联网，True 只允许普通网页检索，None 由本轮快照决定。
     analysis: dict[str, Any] | None  # 最近一次需求分析结果，失败时不包含计划。
     question_kind: str | None  # clarification 澄清、materials 资料不足。授权问题由 permission_scope 判断时为空。
     permission_scope: str | None  # 待回答或刚批准的操作范围，消费或拒绝后清空。

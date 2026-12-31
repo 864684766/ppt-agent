@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from config.settings import PROJECT_ROOT, Settings
+
 from domain.materials.material_outline_draft import draft_from_material_points
 from models.materials.request_analysis import RequestAnalysis, RequestAnalysisResult
 from workflows.materials.conversation_workflow.conversation_workflow import ConversationWorkflow
@@ -105,18 +107,21 @@ async def test_network_pause(order):
 def test_file_permissions_are_specific(operation):
     """按操作和目标匹配，检查同一文件不同操作、不同文件及联网范围不能互相替代。"""
     state = {"status": "running", "permission_scope": None, "access_permissions": {"scopes": [WEB_SCOPE]}}
-    waiting = request_file_access(state, operation, "sample.txt", purpose="测试")
+    # 测试与宿主从同一清单取得启用的文件动作。
+    rules = Settings(_env_file=PROJECT_ROOT / "config/skill_operations.env").skill_operations
+    labels = {rule.name: rule.label for rule in rules if rule.kind == "file"}
+    waiting = request_file_access(state, operation, "sample.txt", labels=labels, purpose="测试")
     assert waiting["status"] == "awaiting_user"
     state["access_permissions"]["scopes"] = [waiting["permission_scope"]]
     for candidate in ("read", "create", "modify", "delete"):
-        decision = request_file_access(state, candidate, "sample.txt", purpose="测试")
+        decision = request_file_access(state, candidate, "sample.txt", labels=labels, purpose="测试")
         assert (decision is None) == (operation == candidate)
-    assert request_file_access(state, operation, "other.txt", purpose="测试")
+    assert request_file_access(state, operation, "other.txt", labels=labels, purpose="测试")
     state["access_permissions"] = {"full_access": True}
-    assert request_file_access(state, operation, "sample.txt", purpose="测试") is None
+    assert request_file_access(state, operation, "sample.txt", labels=labels, purpose="测试") is None
 
 
 def test_file_unknown_action_rejected():
     """完全访问也不能扩大支持的操作集合。"""
     with pytest.raises(ValueError):
-        request_file_access({"access_permissions": {"full_access": True}}, "unknown", "sample.txt", purpose="测试")
+        request_file_access({"access_permissions": {"full_access": True}}, "unknown", "sample.txt", labels={}, purpose="测试")

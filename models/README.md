@@ -246,7 +246,9 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 RequestAnalysisResult 由需求分析 Agent 或对话工作流生成，聊天接口使用。completed 携带 plan，skill_decided 表示技能已决策，failed 表示失败，后两种 plan 为 null。入口读取失败为 skill_read_failed，显式模型预算耗尽为 skill_call_limit，其他决策失败为 skill_decision_failed。
 
-[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters），每个 SkillParameter 描述 label、required、quote 和 tokens。SkillAgent 核对用户原话，缺必填时返回问题，否则工作流只提取类别生成提示。任务快照、技能正文、工具消息和提议参数均不写入图状态。
+[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters），SkillOperation 由 Settings 从 SKILL_OPERATIONS 加载，name、kind、label 分别定义操作名、审核方式和显示名。build_action_model 使用当前名称与 finish 生成 operation 枚举，审核复用同一清单。每个 SkillParameter 描述 label、required、quote 和按技能说明拆分的 tokens。SkillAgent 核对用户原话，缺必填时返回问题，外部操作进入审核。任务快照、技能正文、工具消息和提议参数均不写入图状态。
+
+[skill_review.py](skills/skill_review.py) 定义访问解析器创建的 SkillAccess 及工作流 SkillReview 创建并消费的 PendingSkillReview。后者持有原提议副本、待审访问和本次已确认范围。仅在进程内使用，客户端沿用授权问题字段。
 
 OutlineSlide.visual 可选，默认空。SlideVisual.kind 表示列表、编号列表、表格或 ppt-master 图表类型；data 是按技能 native-data.md 描述的数据。列表输入 items；表格输入 columns、rows；分类图使用 categories 和 series。散点图、组合图、股票图等可用原生 JSON 提供对应的专用字段。
 

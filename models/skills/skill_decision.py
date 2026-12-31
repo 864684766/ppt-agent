@@ -3,9 +3,20 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from models.skills.read_skill_contract import ReadSkillOutput
+
+
+class SkillOperation(BaseModel):
+    """宿主启用的一种操作。名称可配置，审核方式必须有对应实现。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$", description="模型使用的唯一操作名，不能为 finish。")
+    kind: Literal["file", "network", "command", "script", "mcp"] = Field(
+        description="选择本地文件、网络接口、命令、内置脚本或 MCP 工具的目标校验与审核逻辑。")
+    label: str = Field(min_length=1, max_length=48, description="模型和用户看到的操作名称，不授予权限。")
 
 
 @dataclass(frozen=True)
@@ -27,11 +38,11 @@ class SkillParameter(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    label: str = Field(min_length=1, max_length=80, description="用户能理解的中文参数名称，如酒店目的地，不含参数值。")
+    label: str = Field(min_length=1, max_length=80, description="用户能理解的中文参数名称，不含参数值。")
     required: bool = Field(description="按已读技能对当前操作的说明判断，必填为 true，选填为 false。")
     quote: str = Field(default="", description="支持此条件的连续用户原话，来自 user_inputs。必填值未知时留空。")
     tokens: list[str] = Field(default_factory=list, max_length=64, description=(
-        "该条件完整的非敏感参数片段，如 ['--dest-name','杭州'] 或 ['city=杭州']，必填值未知时留空。"))
+        "按当前已读技能对该操作的调用说明，将该条件的非敏感参数按传入顺序写成字符串数组。保留说明规定的参数边界，不自行添加参数名或分隔符。必填值未知时返回空数组。"))
 
 
 class SkillNextAction(BaseModel):
@@ -39,12 +50,11 @@ class SkillNextAction(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    operation: Literal["script", "command", "api", "mcp", "read", "create", "modify", "delete", "finish"] = Field(
-        description="script 为技能脚本，command 为本机命令，api 为网络请求，mcp 为服务工具，read/create/modify/delete 为外部文件操作，finish 表示无需外部操作。")
+    operation: str = Field(min_length=1, description="使用当前启用的操作名或 finish。")
     target: str = Field(default="", max_length=1024, description=(
-        "下一步目标，例如已读脚本相对路径、程序名、接口地址、MCP 工具名或文件路径。禁止填写密钥及敏感查询参数。finish 时省略。"))
+        "只填已读脚本相对路径、程序名、HTTP(S) 接口地址（不含凭据、查询串或片段）、MCP 工具名或本地绝对文件路径。禁止填写密钥及敏感查询参数。finish 时省略。"))
     subcommand: str = Field(default="", pattern=r"^[\w.-]*$", max_length=128,
-                            description="仅 command 可填已读说明中的固定子命令，如 search-hotel。不得包含查询条件。")
+                            description="仅命令类操作且已读技能明确要求固定子命令时填写，其他情况省略。不得包含查询条件。")
     parameters: list[SkillParameter] = Field(default_factory=list, max_length=64, description=(
         "按顺序列出全部必填参数和用户明确指定的选填参数。缺少必填值也要列出该项。禁止密钥、认证头。finish 时省略。"))
 
@@ -57,11 +67,19 @@ class SkillNextAction(BaseModel):
     @model_validator(mode="after")
     def validate_action(self) -> "SkillNextAction":
         """结束时不携带操作，其余提议必须指出具体目标。"""
-        if self.subcommand and self.operation != "command":
-            raise ValueError("只有命令可以指定子命令。")
         if self.operation == "finish":
-            if self.target or self.parameters:
+            if self.target or self.parameters or self.subcommand:
                 raise ValueError("结束决策不能携带目标或参数。")
         elif not self.target:
             raise ValueError("操作提议缺少目标。")
         return self
+
+
+def build_action_model(operations: tuple[SkillOperation, ...]) -> type[SkillNextAction]:
+    """按启动时的清单生成工具模型，模型看到的枚举与实际校验使用同一个类型。"""
+    names = tuple(item.name for item in operations) + ("finish",)
+    descriptions = [f"{item.name} 为{item.label}（{item.kind}）" for item in operations]
+    descriptions.append("finish 表示无需外部操作")
+    # create_model 继承公共字段及校验，仅将 operation 收窄为本次启用的名称。
+    return create_model("SkillNextAction", __base__=SkillNextAction,
+                        operation=(Literal[names], Field(description="。".join(descriptions))))

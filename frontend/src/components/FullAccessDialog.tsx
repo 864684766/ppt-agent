@@ -35,12 +35,13 @@ export function FullAccessDialog({ busy, error, onCancel, onConfirm }: FullAcces
     <div className="full-access-dialog-content">
       <h2 id={titleId}><AlertTriangle size={22} aria-hidden="true" />要开启完全访问权限吗？</h2>
       <p id={descriptionId} className="full-access-intro">开启后，所有对话中的以下操作将自动获准。实际可执行的操作取决于已接入的工具。</p>
+      {/* 技能当前只做权限审核，避免让用户误以为批准后就会真实执行。 */}
       <div className="full-access-capabilities">
         <div className="full-access-capability"><Globe className="capability-web" size={23} aria-hidden="true" />
-          <div><strong>联网搜索与读取网页</strong><p>向搜索服务发送搜索词，可能包含附件要点，也可访问你提供的网址</p></div>
+          <div><strong>联网与技能调用</strong><p>网页搜索可能发送附件要点。技能命令、脚本、API 和 MCP 调用自动通过审核，当前不执行。</p></div>
         </div>
         <div className="full-access-capability"><FolderOpen className="capability-files" size={23} aria-hidden="true" />
-          <div><strong>外部文件与文件夹</strong><p>读取、新建、修改或删除文件。当前尚未接入外部文件操作。</p></div>
+          <div><strong>外部文件与文件夹</strong><p>自动批准读取、新建、修改和删除文件。当前技能仅审核，不操作文件。</p></div>
         </div>
       </div>
       <p className="full-access-warning">这可能带来数据泄露或文件丢失风险，请仅在信任技能和当前设备时开启。授权仅保存在本浏览器，你可以随时关闭或重置。</p>

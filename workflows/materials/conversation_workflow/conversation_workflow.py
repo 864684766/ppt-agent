@@ -13,7 +13,7 @@ from typing import cast
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
-from workflows.materials.conversation_workflow.access_permissions import check_web_access, permission_answer
+from workflows.materials.conversation_workflow.access_permissions import WEB_SCOPE, check_web_access, permission_answer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
@@ -24,7 +24,8 @@ from workflows.materials.material_collection_workflow import MaterialCollectionW
 from agents.materials.material_summary_agent import MaterialSummaryAgent, MaterialSummaryOutputError
 from agents.materials.request_analysis_agent import RequestAnalysisAgent
 from agents.materials.skill_agent import SkillAgent, SkillCallLimitReached
-from models.skills.skill_decision import SkillActivation
+from models.skills.skill_decision import SkillActivation, SkillNextAction
+from workflows.materials.conversation_workflow.skill_review import AccessResolver, SkillReview, resolve_access
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
@@ -55,8 +56,8 @@ class ConversationWorkflow:
 
     def __init__(self, *, request_agent: RequestAnalysisAgent, web_workflow: WebResearchWorkflow, file_workflow: MaterialCollectionWorkflow,
                  summary_agent: MaterialSummaryAgent, target_count: int = 5, skill_agent: SkillAgent | None = None,
-                 skill_action_labels: dict[str, str] | None = None) -> None:
-        """借用需求分析、网页、附件与汇总组件。未注入技能组件时拒绝技能分支。操作显示名由宿主注入，目标来源数须在 1 到 20 之间。"""
+                 resolve_skill_access: AccessResolver = resolve_access) -> None:
+        """借用需求分析、网页、附件与汇总组件。未注入技能组件时拒绝技能分支。宿主可注入访问解析函数，解析失败时停止，目标来源数须在 1 到 20 之间。"""
         if not 1 <= target_count <= 20:
             raise ValueError("目标来源数须为1至20。")
         # 同一个事件循环中先登记再 await，防止同一任务被双击并发恢复。
@@ -66,7 +67,8 @@ class ConversationWorkflow:
         self._skill_agent = skill_agent
         # 按问题隔离待补参的技能，避免把正文写进每一步的图检查点。
         self._pending_skills: OrderedDict[str, SkillActivation] = OrderedDict()
-        self._skill_action_labels = dict(skill_action_labels or {})
+        # 模型和审核使用同一份清单，未启用技能时没有可放行的操作。
+        self._skill_review = SkillReview(resolve_skill_access, skill_agent.operations if skill_agent else {})
         self._file = file_workflow
         self._summary = summary_agent
         self._target_count = target_count
@@ -99,7 +101,7 @@ class ConversationWorkflow:
                   access_permissions: dict | None = None) -> MaterialCollectionState:
         """收集一轮资料。指定上一轮时，沿用提炼要点和来源并创建新检查点。
 
-        参数：thread_id：本次任务的检查点编号；question：本轮需求；file_name 和 file_content：可选附件名称与字节；allow_web：False 禁止网页检索，True 已允许，None 按本轮权限决定；callbacks：本次模型回调；previous_task_id：要续接的上一轮编号；access_permissions：调用方本次提交的访问权限快照，None 表示逐项询问。
+        参数：thread_id：本次任务的检查点编号；question：本轮需求；file_name 和 file_content：可选附件名称与字节；allow_web：False 禁止网页检索及技能联网，True 仅允许普通网页检索，None 按本轮权限决定；callbacks：本次模型回调；previous_task_id：要续接的上一轮编号；access_permissions：调用方本次提交的访问权限快照，None 表示逐项询问。
         """
         if not thread_id.strip() or not question.strip():
             raise ValueError("任务编号和用户问题不能为空。")
@@ -163,7 +165,8 @@ class ConversationWorkflow:
             "user_message": user_message,
             "user_inputs": [*previous_materials.get("user_inputs", []), user_message],
             "skill_question_id": previous_materials.get("skill_question_id"),
-            "allow_web": allow_web,
+            # 澄清续答仅继承明确禁止，模型和审核统一读取本轮状态。
+            "allow_web": False if previous_materials.get("allow_web") is False else allow_web,
             "analysis": None,
             "question_kind": None,
             "use_current": False,
@@ -221,6 +224,7 @@ class ConversationWorkflow:
             if waiting["options"]:
                 prompt += "\n可选回答：" + "、".join(waiting["options"])
             clarification_context = {"pending_request": previous["question"],
+                                     "allow_web": previous["allow_web"],
                                      "skill_question_id": previous.get("skill_question_id"),
                                      "user_inputs": previous["user_inputs"],
                                      "pending_options": waiting["options"], "clarification_question": prompt}
@@ -292,7 +296,11 @@ class ConversationWorkflow:
         if isinstance(outcome, SkillActivation):
             # 只有缺少必填参数时保留快照。已回答或中止的提议不进入检查点。
             activation = replace(outcome, user_inputs=tuple(state["user_inputs"]))
-            outcome = await self._decide_skill(activation)
+            outcome, action = await self._decide_skill(activation)
+            if action is not None and action.operation != "finish":
+                # 审核以图状态为准，模型任务快照不参与权限判断。
+                review = self._skill_review.start(state, activation.entry["skill_id"], action)
+                return {"analysis": outcome.model_dump(), **review}
             if outcome.plan and outcome.plan.clarification:
                 skill_question_id = uuid4().hex
                 self._pending_skills[skill_question_id] = activation
@@ -300,7 +308,7 @@ class ConversationWorkflow:
                 if len(self._pending_skills) > 32:
                     self._pending_skills.popitem(last=False)
         data = outcome.model_dump()
-        # 第二步只完成技能决策，尚未执行外部操作，不能转入通用资料或大纲流程。
+        # 技能无需外部操作或决策失败时在此停止，不能转入通用资料或大纲流程。
         if outcome.status != "completed" or outcome.plan is None:
             return {"analysis": data, "status": "interrupted", "message": outcome.message,
                     "waiting_question": None, "skill_question_id": None}
@@ -347,8 +355,7 @@ class ConversationWorkflow:
         pending = self._pending_skills.pop(state["skill_question_id"], None) if state["skill_question_id"] else None
         if pending and not state["file_name"]:
             task = {**pending.task, "message": self._turn_question(state, for_analysis=True),
-                    # 续答不能自动解除此前的禁网要求，也不沿用旧授权。
-                    "allow_web": False if pending.task["allow_web"] is False else state["allow_web"]}
+                    "allow_web": state["allow_web"]}
             return replace(pending, task=task)
         # 只匹配本轮用户原话。提供了明确对象、点选选项或上传资料时照常分析。
         if not state["file_name"] and re.fullmatch(
@@ -361,8 +368,8 @@ class ConversationWorkflow:
             message=self._turn_question(state, for_analysis=True), has_file=state["file_name"] is not None,
             allow_web=state["allow_web"], previous_points=tuple(item["content"] for item in state["prior_inputs"]))
 
-    async def _decide_skill(self, activation: SkillActivation) -> RequestAnalysisResult:
-        """将已读取的技能及任务交给 SkillAgent。仅公开路径与操作类型，失败时安全中止。"""
+    async def _decide_skill(self, activation: SkillActivation) -> tuple[RequestAnalysisResult, SkillNextAction | None]:
+        """将已读取的技能及任务交给 SkillAgent。返回公开摘要和内部提议，追问或失败时不进入审核。"""
         notify_progress("skill")
         try:
             if self._skill_agent is None:
@@ -372,26 +379,24 @@ class ConversationWorkflow:
             # 预算由部署方设置，与技能引用是否合法无关，单独报告以便定位。
             logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
             return RequestAnalysisResult(status="failed", plan=None, error_code="skill_call_limit",
-                message="已达到技能模型调用上限，尚未完成决策。请检查 SKILL_MAX_MODEL_CALLS 配置。")
+                message="已达到技能模型调用上限，尚未完成决策。请检查 SKILL_MAX_MODEL_CALLS 配置。"), None
         except Exception as error:
             logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
             return RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
-                                         message="技能决策未完成，请检查技能引用和工具请求。")
+                                         message="技能决策未完成，请检查技能引用和工具请求。"), None
         if isinstance(action, str):
             # 缺少业务参数沿用普通追问，回答不能授予文件或网络权限。
             return RequestAnalysisResult(status="completed", error_code=None, message="需要补充技能参数。",
-                plan=RequestAnalysis(source_mode="undetermined", clarification=action))
+                plan=RequestAnalysis(source_mode="undetermined", clarification=action)), None
         # 模型提供的目标和参数只供本地断点查看，前端不会收到命令、地址或凭据。
         if action.operation == "finish":
             notice = "未提出外部操作。"
-        elif action.operation in {"api", "mcp"} and activation.task["allow_web"] is False:
-            notice = "当前禁止联网，未执行服务调用。"
         else:
-            # 缺少名称配置时使用操作标识，避免展示配置影响已完成的决策。
-            label = self._skill_action_labels.get(action.operation, action.operation)
-            notice = f"下一步建议{label}，尚未执行。"
+            # 仅显示清单中的名称，未知操作由审核入口阻止。
+            rule = self._skill_agent.operations.get(action.operation)
+            notice = f"下一步建议{rule.label}，尚未执行。" if rule else "操作未启用。"
         return RequestAnalysisResult(status="skill_decided", plan=None, error_code=None,
-            message=f"已读取 {activation.entry['skill_id']} 的 {'、'.join(paths)}。{notice}")
+            message=f"已读取 {activation.entry['skill_id']} 的 {'、'.join(paths)}。{notice}"), action
 
     @staticmethod
     def _select_topic_materials(state: MaterialCollectionState, plan: RequestAnalysis) -> dict:
@@ -568,14 +573,16 @@ class ConversationWorkflow:
 
 
 
-    @staticmethod
-    def _ask(state: MaterialCollectionState) -> dict:
+    def _ask(self, state: MaterialCollectionState) -> dict:
         """参数：state：当前工作流状态，包含前面节点写入的资料和路由结果。"""
         data = state["waiting_question"]
         if not data:
             raise ValueError("没有等待回答的问题。")
         answer = ask_user(UserQuestion(**{**data, "options": tuple(data["options"])}))
         if state["permission_scope"]:
+            # 普通网页恢复检索节点，技能只恢复原审核，不重跑意图分析。
+            if state["permission_scope"] != WEB_SCOPE:
+                return self._skill_review.resume(state, answer)
             return permission_answer(state, answer)
         # 需求澄清的自由回答补入问题，再让路由回到分析节点。
         if state["question_kind"] == "clarification":

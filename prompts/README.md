@@ -36,4 +36,4 @@
 
 指定页面追问时，搜索规划会收到已确认的页标题。最终大纲的页面条目编号与来源编号混淆时，模型最多重试一次，仍无效则报告中断。前端保留原页，显示失败和重试入口，并在大纲与对话中展示资料缺口或冲突。健康处置仍须核对适用对象和条件，模型判断不等于事实核验。
 
-`materials/skill_agent.md` 供第二步技能模型使用。task 是不含目录的任务上下文，entry 是主 Agent 已读的真实入口。只绑定 read_skill 和 SkillNextAction，后者按说明列出必填项和有用户依据的选填项。user_inputs 用于原话核对，references 为续答复用的已读资料。缺必填值触发普通追问，不执行外部操作。
+`materials/skill_agent.md` 供第二步技能模型使用。task 是不含目录的任务上下文，entry 是主 Agent 已读的真实入口。只绑定 read_skill 和 SkillNextAction，后者按 SKILL_OPERATIONS 动态提供操作选项，仅依据本次已读技能确定子命令、参数格式和边界，按说明列出必填项和有用户依据的选填项。user_inputs 用于原话核对，references 为续答复用的已读资料。缺必填值触发普通追问，不执行外部操作。

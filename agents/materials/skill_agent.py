@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from types import MappingProxyType
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
@@ -10,7 +11,7 @@ from langchain_core.tools import BaseTool
 
 from diagnostics.operation_logging import log_operation
 from models.skills.read_skill_contract import ReadSkillInput
-from models.skills.skill_decision import SkillActivation, SkillNextAction
+from models.skills.skill_decision import SkillActivation, SkillNextAction, SkillOperation, build_action_model
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +48,13 @@ def _check_reads(calls: list[ToolCall], tool_name: str, skill_id: str,
     return requests
 
 
-def _validate_decision(call: ToolCall, documents: dict[str, str],
+def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, str],
                        user_inputs: tuple[str, ...]) -> SkillNextAction | str:
     """校验模型提交的单项提议。脚本必须来自当前技能已读源码，不在这里执行。"""
-    action = SkillNextAction.model_validate(call["args"])
-    if action.operation == "script" and (not action.target.startswith("scripts/") or action.target not in documents):
+    # 约束跟随审核方式，给脚本改名也不能绕过已读源码校验。
+    if action.subcommand and kind != "command":
+        raise ValueError("只有命令可以指定子命令。")
+    if kind == "script" and (not action.target.startswith("scripts/") or action.target not in documents):
         raise ValueError("只能提议运行已读取的技能脚本。")
     # 原话必须来自用户。这里只核对出处，参数语义及必填性仍由模型依据文档判断。
     supported = []
@@ -69,12 +72,15 @@ class SkillAgent:
     """借用已配置的模型和读取工具，每次调用独立保存对话和文件。"""
 
     def __init__(self, *, model: BaseChatModel, prompt: str, read_skill: BaseTool,
-                 max_model_calls: int = 0) -> None:
-        """借用模型、提示词和只读工具。max_model_calls 限制每次激活的模型调用次数，0 不限。"""
+                 operations: tuple[SkillOperation, ...], max_model_calls: int = 0) -> None:
+        """借用模型、提示词和只读工具。operations 同时决定模型枚举和审核清单。max_model_calls 限制每次激活的模型调用次数，0 不限。"""
         if max_model_calls < 0:
             raise ValueError("技能模型调用预算不能为负数。")
         self._max_model_calls = max_model_calls
-        self._model = model.bind_tools([read_skill, SkillNextAction])
+        # 启动时只生成一次，工作流复用同一份不可变映射。
+        self.operations = MappingProxyType({item.name: item for item in operations})
+        self._action_model = build_action_model(operations)
+        self._model = model.bind_tools([read_skill, self._action_model])
         self._read_skill = read_skill
         self._prompt = prompt
 
@@ -99,7 +105,9 @@ class SkillAgent:
                 raise ValueError("技能模型未提出有效的读取或决策请求。")
             calls = reply.tool_calls
             if len(calls) == 1 and calls[0]["name"] == SkillNextAction.__name__:
-                action = _validate_decision(calls[0], documents, activation.user_inputs)
+                proposal = self._action_model.model_validate(calls[0]["args"])
+                kind = self.operations[proposal.operation].kind if proposal.operation != "finish" else "finish"
+                action = _validate_decision(proposal, kind, documents, activation.user_inputs)
                 if isinstance(action, str):
                     # 暂停时才保留附属文本，供同一个问题的回答复用。
                     activation.references.update({path: body for path, body in documents.items()

@@ -23,17 +23,13 @@ def request_access(state: MaterialCollectionState, scope: str, question: str) ->
                                  "options": OPTIONS, "allow_free_text": False}}
 
 
-# 权限按文件动作隔离，同一目标的读取、新建、修改和删除互不授权。
-_FILE_ACTIONS = {"read": "读取", "create": "新建", "modify": "修改", "delete": "删除"}
-
-
-def request_file_access(state: MaterialCollectionState, operation: str, target: str, *, purpose: str) -> dict | None:
-    """按当前权限、文件操作及宿主校验过的目标申请许可，purpose 说明用途。
+def request_file_access(state: MaterialCollectionState, operation: str, target: str, *, labels: dict[str, str], purpose: str) -> dict | None:
+    """按当前权限、文件操作及宿主校验过的目标申请许可，labels 只含启用的文件操作名称，purpose 说明用途。
 
     target 是具体文件或以斜杠结尾的新建目录范围。未知操作、空目标或越界标识直接拒绝。
     这里只判断权限，不开放文件能力，实际路径和链接仍由执行器核对。
     """
-    if operation not in _FILE_ACTIONS or not target.strip() or ".." in target.split("/"):
+    if operation not in labels or not target.strip() or ".." in target.split("/"):
         raise ValueError("文件操作或目标无效。")
     scope = f"file:{operation}:{target}"
     if len(scope) > 1024:
@@ -44,7 +40,7 @@ def request_file_access(state: MaterialCollectionState, operation: str, target: 
             raise ValueError("请指定要操作的文件。")
         action = f"在 {target} 中新建文件"
     else:
-        action = f"{_FILE_ACTIONS[operation]}文件 {target}"
+        action = f"{labels[operation]} {target}"
     return request_access(state, scope, f"允许{action}吗？{purpose}")
 
 

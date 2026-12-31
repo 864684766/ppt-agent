@@ -1,7 +1,9 @@
 """集中读取配置；系统环境变量优先于项目根目录的 .env 文件。"""
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
+
+from models.skills.skill_decision import SkillOperation
 
 from pydantic import Field, SecretStr, field_validator
 from urllib.parse import urlsplit
@@ -22,7 +24,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         # 后列文件覆盖前面的同名配置，系统环境变量优先于两个文件。
-        env_file=(PROJECT_ROOT / "config/skill_labels.env", PROJECT_ROOT / ".env"),
+        env_file=(PROJECT_ROOT / "config/skill_operations.env", PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         str_strip_whitespace=True,
@@ -143,9 +145,18 @@ class Settings(BaseSettings):
     skill_max_model_calls: int = Field(default=0, ge=0, description=(
         "每次 SkillAgent 决策的模型调用上限，包含最终提议。默认 0 不限次数，不限制文件数量。"))
 
-    # 仅改变技能操作的展示名称，不影响模型工具、操作类型或权限检查。
-    skill_action_labels: dict[str, Annotated[str, Field(min_length=1, max_length=48)]] = Field(
-        default_factory=dict, description="技能提议的操作名称映射。默认名称取自 config/skill_labels.env，映射缺项时显示英文标识。")
+    # 数组按来源整体覆盖，删除的操作不会从低优先级字典中重新合并进来。
+    skill_operations: tuple[SkillOperation, ...] = Field(default=(), description=(
+        "技能操作与审核清单。默认来自 config/skill_operations.env，空数组关闭外部操作，finish 始终可用。"))
+
+    @field_validator("skill_operations")
+    @classmethod
+    def validate_skill_operations(cls, operations: tuple[SkillOperation, ...]) -> tuple[SkillOperation, ...]:
+        """拒绝重复或保留名称，避免同名操作对应多种审核方式。"""
+        names = {item.name for item in operations}
+        if "finish" in names or len(names) != len(operations):
+            raise ValueError("技能操作名不得重复或使用 finish。")
+        return operations
 
     # 网页资料收集默认值；由宿主传入工作流，单次调用可覆盖。
     research_target_source_count: int = Field(default=5, ge=1, le=20, description="开放搜索收集目标，默认5，范围1至20；聊天有可用要点即可编排大纲。")

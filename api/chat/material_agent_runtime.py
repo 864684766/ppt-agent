@@ -92,6 +92,8 @@ class MaterialAgentRuntime:
         # 两个 Agent 共享只读能力，但分别绑定自己的工具集合和提示词。
         skill_agent = SkillAgent(
             model=model, read_skill=read_skill,
+            # 由同一份启动配置生成模型操作选项和运行时审核规则。
+            operations=self._settings.skill_operations,
             max_model_calls=self._settings.skill_max_model_calls,
             prompt=(prompt_directory / "materials/skill_agent.md").read_text(encoding="utf-8"),
         )
@@ -170,7 +172,6 @@ class MaterialAgentRuntime:
         conversation_workflow = ConversationWorkflow(
             request_agent=request_agent,
             skill_agent=skill_agent,
-            skill_action_labels=settings.skill_action_labels,
             web_workflow=web_research_workflow,
             file_workflow=file_workflow,
             summary_agent=summary_agent,

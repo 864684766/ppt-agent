@@ -79,6 +79,9 @@ def _route_answer(state: MaterialCollectionState) -> str:
 
     state 是当前图状态，字段来自前面已完成的节点。返回值由调用方用于路由或合并到状态，不修改输入。
     """
+    # 同一操作还缺其他范围时另起一次中断，不重复消费前一张卡片。
+    if state["status"] == "awaiting_user" and state["waiting_question"]:
+        return "ask"
     # running 表示用户选择继续：使用现有资料则汇总，否则用补充内容重新分析。
     if state["status"] == "running":
         # 按已回答的范围恢复，跳过已完成的分析或文件步骤。
