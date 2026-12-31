@@ -141,21 +141,25 @@ class Settings(BaseSettings):
 
     web_search_timeout_seconds: float = Field(default=30, gt=0, le=120)
 
+    # 仅后端按技能和程序选择对应密钥，不向模型暴露凭据或复制整个服务环境。
+    skill_cli_keys: dict[str, SecretStr] = Field(default_factory=dict, description=(
+        "本机命令认证表，键为 技能编号/命令名/环境变量名，值只传给对应的目标程序。"))
+
     # 仅统计一次技能激活中的模型请求，不计主 Agent 和工具调用。
     skill_max_model_calls: int = Field(default=0, ge=0, description=(
         "每次 SkillAgent 决策的模型调用上限，包含最终提议。默认 0 不限次数，不限制文件数量。"))
 
     # 数组按来源整体覆盖，删除的操作不会从低优先级字典中重新合并进来。
     skill_operations: tuple[SkillOperation, ...] = Field(default=(), description=(
-        "技能操作与审核清单。默认来自 config/skill_operations.env，空数组关闭外部操作，finish 始终可用。"))
+        "技能操作与审核清单。默认来自 config/skill_operations.env，空数组关闭外部操作，仍可直接回答。"))
 
     @field_validator("skill_operations")
     @classmethod
     def validate_skill_operations(cls, operations: tuple[SkillOperation, ...]) -> tuple[SkillOperation, ...]:
         """拒绝重复或保留名称，避免同名操作对应多种审核方式。"""
         names = {item.name for item in operations}
-        if names & {"finish", "read_skill"} or len(names) != len(operations):
-            raise ValueError("技能操作名不得重复或使用 finish、read_skill。")
+        if "read_skill" in names or len(names) != len(operations):
+            raise ValueError("技能操作名不得重复或使用 read_skill。")
         return operations
 
     # 网页资料收集默认值；由宿主传入工作流，单次调用可覆盖。

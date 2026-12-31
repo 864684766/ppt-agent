@@ -105,7 +105,7 @@ async def test_network_pause(order):
 
 @pytest.mark.parametrize("operation", ["read", "create", "modify", "delete"])
 def test_file_permissions_are_specific(operation):
-    """按操作和目标匹配，检查同一文件不同操作、不同文件及联网范围不能互相替代。"""
+    """按工具名匹配，同一工具跨文件生效，不同操作和网页权限彼此独立。"""
     state = {"status": "running", "permission_scope": None, "access_permissions": {"scopes": [WEB_SCOPE]}}
     # 测试与宿主从同一清单取得启用的文件动作。
     rules = Settings(_env_file=PROJECT_ROOT / "config/skill_operations.env").skill_operations
@@ -116,7 +116,7 @@ def test_file_permissions_are_specific(operation):
     for candidate in ("read", "create", "modify", "delete"):
         decision = request_file_access(state, candidate, "sample.txt", labels=labels, purpose="测试")
         assert (decision is None) == (operation == candidate)
-    assert request_file_access(state, operation, "other.txt", labels=labels, purpose="测试")
+    assert request_file_access(state, operation, "other.txt", labels=labels, purpose="测试") is None
     state["access_permissions"] = {"full_access": True}
     assert request_file_access(state, operation, "sample.txt", labels=labels, purpose="测试") is None
 

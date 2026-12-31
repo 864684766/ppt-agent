@@ -23,6 +23,8 @@ from workflows.materials.conversation_workflow.conversation_workflow import Conv
 from integrations.llm.langchain_model_factory import create_langchain_model
 from integrations.llm.model_http_logging import log_model_headers, log_model_request
 from integrations.web.webpage_http_client import create_webpage_http_client
+from integrations.skills.local_command import LocalCommandRunner
+from integrations.skills.public_api import fetch_public_json
 from integrations.skills.local_skill_catalog import LocalSkillCatalog
 from integrations.skills.local_skill_reader import LocalSkillReader
 from tools.skills.list_skills_tool import create_list_skills_tool
@@ -94,6 +96,13 @@ class MaterialAgentRuntime:
             model=model, read_skill=read_skill,
             # 由同一份启动配置生成模型操作选项和运行时审核规则。
             operations=self._settings.skill_operations,
+            # 公开接口只在逐项审核通过后才解析地址并访问。
+            api_get=fetch_public_json,
+            # 命令间接联网也必须使用已启用的网络权限项。缺少该项时拒绝联网。
+            command_runner=LocalCommandRunner(
+                self._settings.skill_cli_keys,
+                next((rule.name for rule in self._settings.skill_operations if rule.kind == "network"), ""),
+                skills_root=PROJECT_ROOT / "skills"),
             # 借用已有搜索工具及其固定服务地址，模型不能另选主机或读取密钥。
             search_tool=search_tool, search_endpoint=self._settings.tavily_search_url,
             max_model_calls=self._settings.skill_max_model_calls,

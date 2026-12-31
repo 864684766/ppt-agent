@@ -20,13 +20,17 @@ test('每次聊天和授权回答都发送当前权限，清除后发送空快�
     rememberAccessPermission('network:web-research')
     const input = { message: '计算', file: null, previousTaskId: null }
     await streamChat(input, new AbortController().signal, () => {})
+    // 点击始终允许会先保存工具名，再让恢复请求立即携带该许可。
+    rememberAccessPermission('tool:search_web')
+    await streamChat({ ...input, message: '始终允许', previousTaskId: 'task', permissionId: 'question' }, new AbortController().signal, () => {})
     saveAccessPermissions({ ...readAccessPermissions(), fullAccess: true })
     await streamChat({ ...input, previousTaskId: 'task', permissionId: 'question' }, new AbortController().signal, () => {})
     clearAccessPermissions()
     await streamChat(input, new AbortController().signal, () => {})
     assert.deepEqual(requests, [
       { full_access: false, scopes: ['network:web-research'] },
-      { full_access: true, scopes: ['network:web-research'] },
+      { full_access: false, scopes: ['network:web-research', 'tool:search_web'] },
+      { full_access: true, scopes: ['network:web-research', 'tool:search_web'] },
       { full_access: false, scopes: [] },
     ])
   } finally { globalThis.fetch = originalFetch }
@@ -42,4 +46,17 @@ test('本地存储不可用或内容损坏时默认不授权', () => {
   globalThis.localStorage = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
   assert.equal(rememberAccessPermission('file:read:demo.txt'), false)
   assert.deepEqual(readAccessPermissions(), { fullAccess: false, scopes: [] })
+})
+
+
+test('同一工具的长期授权只保存一次，清除后不再复用', () => {
+  globalThis.localStorage = storage()
+  // 旧查询授权不自动扩大为全工具授权。
+  localStorage.setItem('ppt-agent.access-permissions.v3', JSON.stringify({ fullAccess: false, scopes: ['search:skill:old'] }))
+  assert.deepEqual(readAccessPermissions().scopes, [])
+  assert.equal(rememberAccessPermission('tool:search_web'), true)
+  assert.equal(rememberAccessPermission('tool:search_web'), true)
+  assert.deepEqual(readAccessPermissions().scopes, ['tool:search_web'])
+  clearAccessPermissions()
+  assert.deepEqual(readAccessPermissions().scopes, [])
 })

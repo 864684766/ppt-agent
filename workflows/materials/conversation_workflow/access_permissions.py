@@ -31,10 +31,8 @@ def request_file_access(state: MaterialCollectionState, operation: str, target: 
     """
     if operation not in labels or not target.strip() or ".." in target.split("/"):
         raise ValueError("文件操作或目标无效。")
-    scope = f"file:{operation}:{target}"
-    if len(scope) > 1024:
-        raise ValueError("文件授权范围过长。")
-    # 目录授权仅表示在指定目录新建文件，不能用于读、改、删目录中的文件。
+    # 目标只用于展示；长期授权按读、新建、修改、删除等已配置的工具名分别记住。
+    scope = f"tool:{operation}"
     if target.endswith("/"):
         if operation != "create":
             raise ValueError("请指定要操作的文件。")

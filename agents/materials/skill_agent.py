@@ -1,6 +1,8 @@
 """技能模型按需读取资源，外部工具经工作流审核后执行并回传结果。"""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from itertools import groupby
 import json
 import logging
 from types import MappingProxyType
@@ -9,6 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
 
+from domain.skills.skill_command import SkillArgumentError, SkillCommandRunner
 from diagnostics.operation_logging import log_operation, safe_error_location
 from models.interaction.ask_user_contract import AskUserInput
 from models.skills.read_skill_contract import ReadSkillInput
@@ -47,8 +50,11 @@ def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, 
                        user_inputs: tuple[str, ...]) -> SkillNextAction | AskUserInput:
     """校验模型提交的单项提议。脚本必须来自当前技能已读源码，不在这里执行。"""
     # 约束跟随审核方式，给脚本改名也不能绕过已读源码校验。
-    if action.subcommand and kind != "command":
-        raise ValueError("只有命令可以指定子命令。")
+    if (action.subcommand or action.install_command or action.key_env or action.key_required) and kind != "command":
+        raise ValueError("只有命令可以指定子命令、安装方式或认证变量。")
+    # 命令只能指向程序名，脚本相对路径必须走单独的脚本审核规则。
+    if kind == "command" and ("/" in action.target or "\\" in action.target):
+        raise ValueError("命令目标只允许程序名。")
     if kind == "script" and (not action.target.startswith("scripts/") or action.target not in documents):
         raise ValueError("只能提议运行已读取的技能脚本。")
     # 原话必须来自用户。这里只核对出处，参数语义及必填性仍由模型依据文档判断。
@@ -68,13 +74,18 @@ class SkillAgent:
 
     def __init__(self, *, model: BaseChatModel, prompt: str, read_skill: BaseTool,
                  operations: tuple[SkillOperation, ...], max_model_calls: int = 0,
-                 search_tool: BaseTool | None = None, search_endpoint: str = "") -> None:
+                 search_tool: BaseTool | None = None, search_endpoint: str = "",
+                 command_runner: SkillCommandRunner | None = None,
+                 api_get: Callable[[SkillNextAction], Awaitable[object]] | None = None) -> None:
         """按 operations 绑定读取、决策与可选搜索工具，调用预算 max_model_calls 为 0 时不限。
 
-        search_tool 和 search_endpoint 须由宿主从同一配置注入。缺少实现时不开放对应工具。
+        search_tool 和 search_endpoint 须由宿主从同一配置注入。command_runner 未提供时只审核命令提议。
         """
         if max_model_calls < 0:
             raise ValueError("技能模型调用预算不能为负数。")
+        # api_get 由宿主注入，测试时可替换成离线查询。
+        self._api_get = api_get
+        self._command_runner = command_runner
         self._max_model_calls = max_model_calls
         # 启动时只生成一次，工作流复用同一份不可变映射。
         # 真实工具直接暴露自己的参数契约，不重复放入 SkillNextAction 的提议枚举。
@@ -87,48 +98,138 @@ class SkillAgent:
         self.operations = MappingProxyType({item.name: item for item in operations
                                             if item.kind != "search" or item.name in self._tools})
         self._action_model = build_action_model(proposals)
-        self._model = model.bind_tools([read_skill, self._action_model, AskUserInput,
-                                        *(tool for tool, _ in self._tools.values())])
+        # 模型可以直接回答。仅在有外部提议能力时提供对应的操作契约。
+        tools = [read_skill, self._action_model, AskUserInput] if self._action_model else [read_skill, AskUserInput]
+        self._model = model.bind_tools([*tools, *(tool for tool, _ in self._tools.values())])
         self._read_skill = read_skill
         self._prompt = prompt
 
-    def _prepare_call(self, call: ToolCall, activation: SkillActivation) -> SkillToolCall:
+    def _prepare_call(self, call: ToolCall, activation: SkillActivation,
+                      action: SkillNextAction | None = None) -> SkillToolCall:
         """从真实工具契约取得参数与宿主目标。缺编号、重复请求或预算不足时不发出请求。"""
-        tool, target = self._tools[call["name"]]
-        if not call.get("id"):
-            raise ValueError("外部工具调用缺少编号。")
         if self._max_model_calls and activation.model_calls >= self._max_model_calls:
             raise SkillCallLimitReached("没有可用于处理工具结果的模型调用预算。")
-        arguments = tool.get_input_schema().model_validate(call["args"]).model_dump(mode="json")
+        if action is None:
+            tool, target = self._tools[call["name"]]
+            operation = tool.name
+            arguments = tool.get_input_schema().model_validate(call["args"]).model_dump(mode="json")
+        else:
+            # 命令参数已经过技能模型契约及用户原话核验，复用裁剪后的参数。
+            operation, target = action.operation, action.target
+            arguments = action.model_dump(mode="json")
         # 不重复提交已返回的相同请求，失败后也不能自动原样重试。
-        if any(previous.call_id == call["id"] or
-               (previous.operation == tool.name and previous.arguments == arguments)
+        if any(previous.operation == call["name"] and previous.arguments == arguments
                for previous in activation.results):
             raise ValueError("请复用已有工具结果。")
-        return SkillToolCall(tool.name, target, arguments, call["id"], activation)
+        return SkillToolCall(operation, target, arguments, call["id"], activation)
+
+    @staticmethod
+    def _advance(activation: SkillActivation, pending: tuple[SkillToolCall | SkillToolResult, ...]) -> SkillActivation | SkillToolCall:
+        """按原顺序收集内部结果，遇到下一项外部请求就交回工作流重新审核，批次完成才允许调用模型。"""
+        for index, item in enumerate(pending):
+            if isinstance(item, SkillToolCall):
+                return replace(item, activation=activation, remaining=pending[index + 1:])
+            activation = replace(activation, results=(*activation.results, item))
+        return activation
 
     @log_operation("agent.SkillAgent.execute_approved")
-    async def execute_approved(self, call: SkillToolCall) -> SkillActivation:
-        """只执行工作流已放行的原调用。目标变化中止，工具失败反馈安全摘要，取消继续传播。"""
-        tool, endpoint = self._tools[call.operation]
-        if call.target != endpoint:
-            raise ValueError("已审核的工具目标发生变化。")
-        try:
-            output = await tool.ainvoke(call.arguments)
-            content = json.dumps(output, ensure_ascii=False)
-            failed = False
-        except Exception as error:
-            # 工具异常可能包含请求地址、用户数据或认证信息，不向模型传递原文。
-            logger.warning("event=skill_tool_failed location=%s", safe_error_location(error))
-            content = "工具调用失败，未获得有效资料。不要重复同一请求或推测结果。"
-            failed = True
-        result = SkillToolResult(call.call_id, call.operation, call.arguments, content, failed)
+    async def execute_approved(self, call: SkillToolCall) -> SkillActivation | SkillToolCall:
+        """仅消费当前获准调用。安装后仍审原命令，同批剩余调用不继承本次授权。"""
+        name = SkillNextAction.__name__
+        if call.command:
+            try:
+                output = await self._command_runner.execute(call)
+                if not isinstance(output, str):
+                    return replace(call, command=output)
+                content, failed = output, False
+            except SkillArgumentError as error:
+                # 只将可修正的参数错误交回模型，其他本机异常仍终止任务。
+                content, failed = str(error), True
+        else:
+            if call.operation in self._tools:
+                name = call.operation
+            content, failed = await self._query(call)
+        result = SkillToolResult(call.call_id, name, call.arguments, content, failed, call.batch_id)
         logger.info("event=skill_tool_result operation_kind=%s failed=%s", call.operation, failed)
-        return replace(call.activation, results=(*call.activation.results, result))
+        return self._advance(call.activation, (result, *call.remaining))
+
+    async def _query(self, call: SkillToolCall) -> tuple[str, bool]:
+        """检查批准目标并调用搜索或公开 API，返回 JSON 或安全错误，取消直接传播。"""
+        if self.operations[call.operation].kind == "network":
+            action = self._action_model.model_validate(call.arguments)
+            if not self._api_get or action.target != call.target or action.operation != call.operation:
+                raise ValueError("已审核的接口目标发生变化。")
+            request = self._api_get(action)
+        else:
+            tool, endpoint = self._tools[call.operation]
+            if call.target != endpoint:
+                raise ValueError("已审核的工具目标发生变化。")
+            request = tool.ainvoke(call.arguments)
+        try:
+            return json.dumps(await request, ensure_ascii=False), False
+        except Exception as error:
+            logger.warning("event=skill_tool_failed location=%s", safe_error_location(error))
+            return "工具调用失败，未获得有效资料。不要重复同一请求或推测结果。", True
+
+    async def _external(self, raw: ToolCall, activation: SkillActivation,
+                        documents: dict[str, str]) -> SkillToolCall | SkillNextAction | SkillToolResult | AskUserInput:
+        """校验一项模型请求。仅探测本机程序，不在整批核验和授权前发起外部调用。"""
+        if raw["name"] in self._tools:
+            return self._prepare_call(raw, activation)
+        if raw["name"] != SkillNextAction.__name__ or not self._action_model:
+            raise ValueError("未启用的技能操作。")
+        proposal = self._action_model.model_validate(raw["args"])
+        kind = self.operations[proposal.operation].kind
+        action = _validate_decision(proposal, kind, documents, activation.user_inputs)
+        if isinstance(action, AskUserInput):
+            return action
+        if kind == "network" and self._api_get:
+            return self._prepare_call(raw, activation, action)
+        if self._command_runner and (kind == "command" or (kind == "script" and action.target.endswith(".py"))):
+            call = self._prepare_call(raw, activation, action)
+            stage = await self._command_runner.prepare(call)
+            if isinstance(stage, str):
+                return SkillToolResult(call.call_id, raw["name"], call.arguments, stage, True)
+            return replace(call, command=stage)
+        # 未接线的操作只能独立审核提议，不伪造执行结果。
+        return action
+
+    async def _batch(self, calls: list[ToolCall], activation: SkillActivation, model_calls: int,
+                     documents: dict[str, str]) -> SkillActivation | SkillToolCall | AskUserInput | SkillNextAction:
+        """核验整批编号，内部读取与外部调用按原编号配对。用户追问必须单独提出。"""
+        ids = [call.get("id") for call in calls]
+        if not all(ids) or len(set(ids)) != len(ids) or any(old.call_id in ids for old in activation.results):
+            raise ValueError("工具调用编号缺失或重复。")
+        if len(calls) == 1 and calls[0]["name"] == AskUserInput.__name__:
+            return AskUserInput.model_validate(calls[0]["args"])
+        pending: list[SkillToolCall | SkillToolResult] = []
+        reads = [call for call in calls if call["name"] == self._read_skill.name]
+        prior_docs = documents.copy() if reads else documents
+        read_results = iter(await self._read_references(reads, activation.entry["skill_id"], documents))
+        # 同批共享一份快照。操作只能依赖本轮开始前已读的内容。
+        snapshot = replace(activation, model_calls=model_calls, references={
+            path: body for path, body in documents.items() if path != activation.entry["resource_path"]})
+        for raw in calls:
+            if raw["name"] == self._read_skill.name:
+                message = next(read_results)
+                item = SkillToolResult(raw["id"], raw["name"], raw["args"], message.content, False)
+            else:
+                item = await self._external(raw, snapshot, prior_docs)
+            if isinstance(item, AskUserInput):
+                return item
+            if isinstance(item, SkillNextAction):
+                if len(calls) != 1:
+                    raise ValueError("尚未接入执行的操作不能与其他工具混用。")
+                return item
+            if any(old.operation == item.operation and old.arguments == item.arguments for old in pending):
+                raise ValueError("同一批次不能重复提交相同请求。")
+            pending.append(replace(item, batch_id=ids[0]))
+        return self._advance(snapshot, tuple(pending))
 
     @log_operation("agent.SkillAgent.decide")
-    async def decide(self, activation: SkillActivation) -> tuple[list[str], SkillNextAction | SkillToolCall | AskUserInput]:
-        """从主 Agent 的入口快照开始，返回已读路径和下一项提议或普通追问。预算耗尽、无效调用或读取失败向上传播。"""
+    async def decide(self, activation: SkillActivation) -> tuple[list[str], str | SkillNextAction | SkillToolCall | AskUserInput]:
+        """从主 Agent 的入口快照开始，返回已读路径及最终正文、下一项提议或普通追问。预算耗尽、无效调用或读取失败向上传播。"""
+        original = activation
         entry = activation.entry
         documents = {entry["resource_path"]: entry["content"], **activation.references}
         # 续答只补回已读内容，不重新调用读取工具。
@@ -138,45 +239,50 @@ class SkillAgent:
             SystemMessage(content=self._prompt),
             HumanMessage(content=json.dumps(context, ensure_ascii=False)),
         ]
-        # 只重建已完成的工具问答对，按原调用编号把真实结果交还模型。
-        for result in activation.results:
-            messages.append(AIMessage(content="", tool_calls=[ToolCall(
-                name=result.operation, args=result.arguments, id=result.call_id)]))
-            messages.append(ToolMessage(content=result.content, name=result.operation, tool_call_id=result.call_id,
-                                        status="error" if result.failed else "success"))
+        # 一条模型消息对应同批所有工具结果。每个编号各回传一次，批内不能插入其他模型消息。
+        for _, group in groupby(activation.results, key=lambda result: result.batch_id or result.call_id):
+            batch = list(group)
+            messages.append(AIMessage(content="", tool_calls=[
+                ToolCall(name=item.operation, args=item.arguments, id=item.call_id) for item in batch]))
+            messages.extend(ToolMessage(content=item.content, name=item.operation, tool_call_id=item.call_id,
+                                        status="error" if item.failed else "success") for item in batch)
         model_calls = activation.model_calls
         while not self._max_model_calls or model_calls < self._max_model_calls:
             model_calls += 1
             reply = await self._model.ainvoke(messages)
-            if not isinstance(reply, AIMessage) or reply.invalid_tool_calls or not reply.tool_calls:
-                raise ValueError("技能模型未提出有效的读取或决策请求。")
+            # 无效调用不能被同一条消息的文字掩盖。有效工具请求优先，只有纯正文才结束循环。
+            if not isinstance(reply, AIMessage) or reply.invalid_tool_calls:
+                raise ValueError("技能模型消息或工具调用无效。")
             calls = reply.tool_calls
-            if len(calls) == 1 and calls[0]["name"] in self._tools:
-                # 离开模型循环之前保存现场，resume 不会再次选择技能或读取相同文件。
-                pending = replace(activation, model_calls=model_calls,
-                                  references={p: body for p, body in documents.items() if p != entry["resource_path"]})
-                return list(documents), self._prepare_call(calls[0], pending)
-            if len(calls) == 1 and calls[0]["name"] in {SkillNextAction.__name__, AskUserInput.__name__}:
-                # 技能的前置问答可以独立发生，无需构造一个虚假的外部操作。
-                if calls[0]["name"] == AskUserInput.__name__:
-                    action = AskUserInput.model_validate(calls[0]["args"])
-                else:
-                    proposal = self._action_model.model_validate(calls[0]["args"])
-                    kind = self.operations[proposal.operation].kind if proposal.operation != "finish" else "finish"
-                    action = _validate_decision(proposal, kind, documents, activation.user_inputs)
-                if isinstance(action, AskUserInput):
-                    # 暂停时才保留附属文本，供同一个问题的回答复用。
-                    activation.references.update({path: body for path, body in documents.items()
-                                                  if path != entry["resource_path"]})
-                    logger.info("event=skill_clarification resource_count=%d", len(documents) - 1)
-                    return list(documents), action
-                logger.info("event=skill_decision operation_kind=%s resource_count=%d model_calls=%d",
-                            action.operation, len(documents) - 1, model_calls)
-                return list(documents), action
-
-            # 仅当模型请求尚未读取的附属文件时，才把真实工具结果加入下一轮上下文。
-            messages.append(reply)
-            messages.extend(await self._read_references(calls, entry["skill_id"], documents))
+            if not calls:
+                # LangChain 的 text 同时支持字符串和文本块，不把思考内容当作答案。
+                answer = reply.text.strip()
+                if not answer:
+                    raise ValueError("技能模型没有返回正文或工具调用。")
+                logger.info("event=skill_answer model_calls=%d resource_count=%d", model_calls, len(documents) - 1)
+                return list(documents), answer
+            if all(call["name"] == self._read_skill.name for call in calls):
+                # 纯读取在当前对话内完成，后续恢复只保留已读文档。
+                messages.append(reply)
+                messages.extend(await self._read_references(calls, entry["skill_id"], documents))
+                continue
+            decision = await self._batch(calls, activation, model_calls, documents)
+            if isinstance(decision, SkillActivation):
+                # 本批只有内部检查结果，例如命令缺失。无需外部授权，直接反馈给当前模型。
+                messages.append(reply)
+                messages.extend(ToolMessage(content=item.content, name=item.operation, tool_call_id=item.call_id,
+                                            status="error" if item.failed else "success")
+                                for item in decision.results[len(activation.results):])
+                activation = decision
+                continue
+            if isinstance(decision, AskUserInput):
+                original.references.update({path: body for path, body in documents.items()
+                                              if path != entry["resource_path"]})
+                logger.info("event=skill_clarification resource_count=%d", len(documents) - 1)
+            else:
+                logger.info("event=skill_decision operation_kind=%s batch_size=%d model_calls=%d",
+                            decision.operation, len(calls), model_calls)
+            return list(documents), decision
         # 仅配置了正数预算时才会抵达此处，不能把已读到部分资料当成完成。
         raise SkillCallLimitReached("技能模型调用次数已达配置上限。")
 

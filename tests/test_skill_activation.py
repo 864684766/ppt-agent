@@ -97,6 +97,7 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch, instructions):
     definitions = [convert_to_openai_tool(tool)["function"] for tool in skill_model.bind_tools.call_args.args[0]]
     assert [item["name"] for item in definitions] == ["read_skill", "SkillNextAction", "AskUserInput"]
     fields = definitions[1]["parameters"]["properties"]
+    assert "answer" not in fields and "target" in definitions[1]["parameters"]["required"]
     assert all(field["description"] for field in fields.values())
     # 验证模型实际收到的嵌套契约，保留数组约束并由当前技能决定传参方式。
     tokens = fields["parameters"]["items"]["properties"]["tokens"]
@@ -106,7 +107,7 @@ async def test_progressive_skill_decision(tmp_path, monkeypatch, instructions):
     assert "建议测试操作名称" in state["analysis"]["message"]
     # 名称覆盖只影响展示，脚本调用仍需单独审核。
     assert "测试操作名称" in state["waiting_question"]["question"]
-    assert state["permission_scope"].startswith("script:skill:")
+    assert state["permission_scope"] == "tool:script"
     assert state["analysis"]["status"] == "skill_decided" and state["analysis"]["plan"] is None
     assert state["status"] == "awaiting_user" and "scripts/query.py" in state["waiting_question"]["question"]
     assert "SKILL.md" in state["analysis"]["message"] and "仅入口可见的内容" not in str(state)
@@ -168,29 +169,33 @@ async def test_skill_rejects_invalid_requests(tmp_path, name, args):
 
 
 @pytest.mark.asyncio
-async def test_finish_without_extra_reads(tmp_path):
-    """入口已足够时，技能模型提交 finish，既不补读文件也不推测命令。"""
+async def test_direct_answer_without_extra_reads(tmp_path):
+    """入口已足够时，技能模型直接返回正文，既不补读文件也不推测命令。"""
     agent, _, reader = build_activation(tmp_path, [
         {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
     activation = await agent.analyze(message="继续整理旅行说明", has_file=True, previous_points=("旧资料",))
     assert activation.task["previous_point_samples"] == ["旧资料"] and activation.task["has_file"]
     model = Mock()
     model.bind_tools.return_value.ainvoke = AsyncMock(
-        return_value=skill_call("SkillNextAction", {"operation": "finish", "answer": "按指南整理的内容"}, "done"))
+        return_value=AIMessage(content="按指南整理的内容"))
     skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     paths, action = await skill.decide(activation)
-    assert paths == ["SKILL.md"] and action.operation == "finish"
+    assert paths == ["SKILL.md"] and action == "按指南整理的内容"
     model.bind_tools.return_value.ainvoke.assert_awaited_once()
     reader.read.assert_called_once_with(skill_id="travel", resource_path="SKILL.md")
 
 
 @pytest.mark.asyncio
-async def test_skill_failure_does_not_fall_back_to_web(tmp_path, caplog):
-    """普通长文本不能充当技能决策。日志和图状态均不得回显模型正文或执行后续操作。"""
+@pytest.mark.parametrize("reply", [
+    AIMessage(content="   "),
+    AIMessage(content="未验证的航班占位", invalid_tool_calls=[{"name": "read_skill", "args": "{", "id": "bad"}]),
+])
+async def test_skill_failure_does_not_fall_back_to_web(tmp_path, caplog, reply):
+    """空正文和无效工具调用均不能当作最终答案。日志和图状态均不得回显模型正文或执行后续操作。"""
     agent, _, reader = build_activation(tmp_path, [
         {"id": "one", "name": "read_skill", "args": {"skill_id": "travel"}}])
     model = Mock()
-    model.bind_tools.return_value.ainvoke = AsyncMock(return_value=AIMessage(content="未验证的航班占位"))
+    model.bind_tools.return_value.ainvoke = AsyncMock(return_value=reply)
     skill = SkillAgent(operations=default_operations(), model=model, prompt="判断", read_skill=create_read_skill_tool(reader=reader))
     web = AsyncMock()
     workflow = ConversationWorkflow(request_agent=agent, web_workflow=web, file_workflow=AsyncMock(),
@@ -224,7 +229,7 @@ async def test_resource_count_independent_of_model_calls(tmp_path, monkeypatch, 
         payload = json.loads(messages[-1].content)
         content = payload.get("entry", payload)["content"]
         if not content:
-            return skill_call("SkillNextAction", {"operation": "finish", "answer": "按指南整理的内容"}, "done")
+            return AIMessage(content="按指南整理的内容")
         return AIMessage(content="", tool_calls=[
             {"id": path, "name": "read_skill", "args": {"skill_id": "travel", "resource_path": path}}
             for path in content.splitlines()[-1].split()])
@@ -334,7 +339,7 @@ async def test_skill_network_constraint_after_clarification(tmp_path, initial, c
     if expected is False:
         assert reply["status"] == "interrupted" and "禁止联网" in reply["message"]
     else:
-        assert reply["status"] == "awaiting_user" and reply["permission_scope"].startswith("network:skill:")
+        assert reply["status"] == "awaiting_user" and reply["permission_scope"] == "tool:api"
 
 
 @pytest.mark.asyncio
@@ -354,32 +359,29 @@ async def test_configured_operations_control_model_and_review(tmp_path, monkeypa
     skill = SkillAgent(operations=default_operations(), model=model, prompt="按说明操作",
                        read_skill=create_read_skill_tool(reader=reader))
     definition = convert_to_openai_tool(model.bind_tools.call_args.args[0][1])["function"]
-    assert definition["parameters"]["properties"]["operation"]["enum"] == ["archive", "finish"]
+    assert definition["parameters"]["properties"]["operation"]["const"] == "archive"
     graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
                                  file_workflow=AsyncMock(), summary_agent=AsyncMock())
     waiting = await graph.run(thread_id="archive", question="归档文件")
-    assert waiting["permission_scope"] == "file:archive:E:/reports/a.txt"
+    assert waiting["permission_scope"] == "tool:archive"
     assert "归档文件" in waiting["waiting_question"]["question"]
     removed = await graph.run(thread_id="removed", question="调用命令")
     assert removed["analysis"]["error_code"] == "skill_decision_failed"
     # 即使适配器直接提交已删除操作，完全访问也不能重新启用它。
     blocked = graph._skill_review.start({**waiting, "access_permissions": {"full_access": True}},
-        "travel", SkillNextAction(operation="command", target="removed"))
+        SkillNextAction(operation="command", target="removed"))
     assert blocked["status"] == "interrupted" and "未启用" in blocked["message"]
 
 
 def test_empty_and_invalid_operations(monkeypatch):
-    """空清单只允许结束。拒绝重名、保留字及没有实现的审核方式。"""
+    """空清单不注册外部操作提议。拒绝重名、保留字及没有实现的审核方式。"""
     from pydantic import ValidationError
     from models.skills.skill_decision import build_action_model
 
     monkeypatch.setenv("SKILL_OPERATIONS", "[]")
-    model = build_action_model(default_operations())
-    assert model(operation="finish", answer="整理完成的正文").operation == "finish"
-    with pytest.raises(ValidationError):
-        model(operation="script", target="scripts/demo.py")
+    assert build_action_model(default_operations()) is None
     rule = {"name": "download", "label": "下载", "kind": "network"}
-    for rules in ([rule, rule], [{**rule, "name": "finish"}], [{**rule, "kind": "unknown"}]):
+    for rules in ([rule, rule], [{**rule, "name": "read_skill"}], [{**rule, "kind": "unknown"}]):
         monkeypatch.setenv("SKILL_OPERATIONS", json.dumps(rules))
         with pytest.raises(ValidationError):
             default_operations()
@@ -400,11 +402,11 @@ async def test_skill_question_then_direct_answer(tmp_path, via_chat):
     invoke = AsyncMock(side_effect=[
         skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref"),
         skill_call("AskUserInput", question, "ask"),
-        skill_call("SkillNextAction", {"operation": "finish", "answer": answer}, "done"),
+        AIMessage(content=answer),
     ])
     model.bind_tools.return_value.ainvoke = invoke
     skill = SkillAgent(model=model, operations=(), prompt="按指引行动", read_skill=create_read_skill_tool(reader=reader))
-    schema = convert_to_openai_tool(model.bind_tools.call_args.args[0][2])
+    schema = convert_to_openai_tool(model.bind_tools.call_args.args[0][1])
     print(json.dumps(schema, ensure_ascii=False), question)
     assert all(field["description"] for field in schema["function"]["parameters"]["properties"].values())
     graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
@@ -426,7 +428,7 @@ async def test_skill_question_then_direct_answer(tmp_path, via_chat):
     main.bind_tools.return_value.ainvoke.assert_awaited_once()
 
 
-def build_search_graph(tmp_path, replies, *, budget=0):
+def build_search_graph(tmp_path, replies, *, budget=0, api_get=None):
     """通过真实搜索工具和图验证授权分派，默认只替换供应商及模型。"""
     from tools.web.search_web_tool import create_search_web_tool
     from models.web.web_search_candidate import WebSearchCandidate
@@ -441,7 +443,7 @@ def build_search_graph(tmp_path, replies, *, budget=0):
     model.bind_tools.return_value.ainvoke = invoke
     skill = SkillAgent(model=model, prompt="按说明检索", read_skill=create_read_skill_tool(reader=reader),
                        operations=default_operations(), search_tool=create_search_web_tool(client=client),
-                       search_endpoint="https://search.example.org/query", max_model_calls=budget)
+                       search_endpoint="https://search.example.org/query", max_model_calls=budget, api_get=api_get)
     # 真实工具使用原参数契约，不能通过提议枚举绕开参数校验。
     definitions = [convert_to_openai_tool(item)["function"] for item in model.bind_tools.call_args.args[0]]
     assert definitions[-1]["name"] == "search_web"
@@ -458,8 +460,9 @@ async def test_search_authorization_and_feedback(tmp_path):
     graph, main, reader, invoke, client = build_search_graph(tmp_path, [
         skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/search.md"}, "ref"),
         skill_call("search_web", {"query": "公开资料一", "max_results": 1}, "first"),
-        skill_call("search_web", {"query": "公开资料二"}, "second"),
-        skill_call("SkillNextAction", {"operation": "finish", "answer": "整理完成"}, "done"),
+        # 同轮有文字和有效工具调用时，优先处理工具，不能提前把说明当答案。
+        AIMessage(content="还需检索", tool_calls=[{"name": "search_web", "args": {"query": "公开资料二"}, "id": "second"}]),
+        AIMessage(content=[{"type": "text", "text": "整理完成"}]),
     ])
     folder = tmp_path / "travel" / "references"
     folder.mkdir()
@@ -468,7 +471,7 @@ async def test_search_authorization_and_feedback(tmp_path):
     for index in range(2):
         card = state["waiting_question"]
         assert state["status"] == "awaiting_user" and "search.example.org" in card["question"]
-        assert state["permission_scope"].startswith("search:skill:")
+        assert state["permission_scope"] == "tool:search_web"
         assert client.search.await_count == index and invoke.await_count == index + 2
         assert "仅供模型读取的摘要" not in str(state) and "公开资料一" not in str(state)
         state = await graph.answer(thread_id="queries", question_id=card["question_id"],
@@ -512,7 +515,7 @@ async def test_search_failure_then_ask(tmp_path, caplog):
     graph, _, _, invoke, client = build_search_graph(tmp_path, [
         skill_call("search_web", {"query": "公开检索"}, "one"),
         skill_call("AskUserInput", {"question": "能否提供资料？", "reason": "检索失败。"}, "ask"),
-        skill_call("SkillNextAction", {"operation": "finish", "answer": "依据补充资料整理"}, "finish"),
+        AIMessage(content="依据补充资料整理"),
     ])
     client.search.side_effect = WebSearchError("不应泄露的异常文本")
     state = await graph.run(thread_id="failed", question="查资料", access_permissions={"full_access": True})
@@ -562,3 +565,285 @@ async def test_cancelled_skill_search(tmp_path, caplog):
     invoke.assert_awaited_once()
     assert "event=cancelled operation=agent.SkillAgent.execute_approved" in caplog.text
     assert "parent_operation_id=" in caplog.text and "不得记录的关键词" not in caplog.text
+
+
+def build_cli_graph(tmp_path, instructions, replies, keys=None):
+    """使用临时技能和模型替身，保留真实读取、依赖决策、审批与恢复，进程由用例替换。"""
+    from integrations.skills.local_command import LocalCommandRunner
+
+    agent, main, reader = build_activation(tmp_path, [
+        {"id": "entry", "name": "read_skill", "args": {"skill_id": "travel"}}])
+    entry = tmp_path / "travel" / "SKILL.md"
+    entry.write_text("---\nname: demo\ndescription: 测试通用工具\n---\n" + instructions, encoding="utf8")
+    model = Mock()
+    invoke = AsyncMock(side_effect=replies)
+    model.bind_tools.return_value.ainvoke = invoke
+    skill = SkillAgent(model=model, prompt="依据说明执行", read_skill=create_read_skill_tool(reader=reader),
+                       operations=default_operations(), command_runner=LocalCommandRunner(keys or {}, "api", skills_root=tmp_path))
+    fields = convert_to_openai_tool(model.bind_tools.call_args.args[0][1])["function"]["parameters"]["properties"]
+    assert all(fields[key]["description"] for key in ("install_command", "key_required", "key_env"))
+    graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
+                                 file_workflow=AsyncMock(), summary_agent=AsyncMock())
+    return graph, invoke, reader
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("program,install", [("weather", "npm i -g @sample/weather-cli"),
+                                           ("books", "uv tool install book-index")])
+async def test_cli_missing_install_resume(tmp_path, monkeypatch, program, install):
+    """不同程序与包名均依据原文安装，安装联网许可不能沿用到查询，已读文档不重复加载。"""
+    from integrations.skills import local_process
+    from pydantic import SecretStr
+
+    command = {"operation": "command", "target": program, "subcommand": "lookup", "key_env": "DEMO_KEY",
+               "parameters": [{"label": "城市", "required": True, "quote": "杭州", "tokens": ["杭州"]}]}
+    graph, invoke, reader = build_cli_graph(tmp_path, f"{program} lookup，安装 `{install}`，DEMO_KEY 可选", [
+        skill_call("SkillNextAction", command, "probe"),
+        skill_call("SkillNextAction", {**command, "install_command": install}, "run"),
+        AIMessage(content="有两条记录"),
+    ], {f"travel/{program}/DEMO_KEY": SecretStr("private-marker")})
+    run = AsyncMock(side_effect=[(0, "", False), (0, "两条记录 private-marker", False)])
+    monkeypatch.setattr(local_process, "run_process", run)
+    monkeypatch.setattr(local_process, "find_program", lambda name: "" if name == program and not run.await_count else name)
+    state = await graph.run(thread_id="cli", question="查杭州", access_permissions={"full_access": True})
+    for index in range(2):
+        assert state["status"] == "awaiting_user", state["message"]
+        assert state["permission_scope"] == "tool:command"
+        card = state["waiting_question"]
+        assert "联网" in card["question"] and card["options"] == ["允许一次", "始终允许", "不允许"] and "private-marker" not in str(card)
+        assert invoke.await_count == 2 and run.await_count == index
+        state = await graph.answer(thread_id="cli", question_id=card["question_id"],
+                                   answer="允许一次", permission_only=True)
+    assert state["message"] == "有两条记录" and reader.read.call_count == 1
+    assert run.await_args_list[0].args[1] == {}
+    assert run.await_args.args[0].argv == ("lookup", "杭州")
+    assert run.await_args.args[1] == {"DEMO_KEY": "private-marker"}
+    messages = invoke.await_args.args[0]
+    assert "private-marker" not in str(messages) and "两条记录" in messages[-1].content
+    assert [m.tool_call_id for m in messages if isinstance(m, ToolMessage)] == ["probe", "run"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["required", "optional", "denied", "forbidden", "auth", "verify"])
+async def test_cli_failure_and_trial(tmp_path, monkeypatch, mode):
+    """缺必填密钥、拒绝、禁网不执行。可选项允许试用，认证或安装验证失败不伪造结果。"""
+    from integrations.skills import local_process
+
+    command = {"operation": "command", "target": "demo", "key_env": "DEMO_KEY", "key_required": mode == "required"}
+    if mode == "verify":
+        command["install_command"] = "npm i -g demo"
+    graph, invoke, _ = build_cli_graph(tmp_path, "demo 使用 DEMO_KEY，安装 `npm i -g demo`", [
+        skill_call("SkillNextAction", command, "attempt"),
+        AIMessage(content="试用成功")])
+    run = AsyncMock(return_value=(0, "结果", mode == "auth"))
+    monkeypatch.setattr(local_process, "run_process", run)
+    monkeypatch.setattr(local_process, "find_program", lambda name: "" if mode == "verify" and name == "demo" else name)
+    state = await graph.run(thread_id="cli", question="按技能执行", allow_web=False if mode == "forbidden" else None)
+    for index in range(2):
+        if not state["waiting_question"]:
+            break
+        state = await graph.answer(thread_id="cli", question_id=state["waiting_question"]["question_id"],
+                                   answer="不允许" if mode == "denied" else "允许一次", permission_only=True)
+    expected = {"required": "缺少必填密钥 DEMO_KEY", "optional": "试用成功", "denied": "已拒绝",
+                "forbidden": "禁止联网", "auth": "认证失败", "verify": "仍找不到"}
+    assert expected[mode] in state["message"]
+    if mode == "required":
+        # HTTP 直接展示安全提示，不再让模型改写缺密钥错误。
+        from api.chat.chat_response_builder import build_chat_response
+        from models.chat.chat_request import ChatSubmission
+
+        response = build_chat_response(submission=ChatSubmission(message="按技能执行"), task_id="cli", result=state)
+        assert response.notice == state["message"] and "SKILL_CLI_KEYS" in response.notice
+    assert run.await_count == int(mode in {"optional", "auth", "verify"})
+    assert invoke.await_count == (2 if mode == "optional" else 1)
+
+
+@pytest.mark.asyncio
+async def test_cli_no_install_instructions(tmp_path, monkeypatch):
+    """无安装说明时返回缺失事实，由模型普通追问，不产生授权卡片或进程。"""
+    from integrations.skills import local_process
+
+    graph, invoke, reader = build_cli_graph(tmp_path, "请用 indexer 查询", [
+        skill_call("SkillNextAction", {"operation": "command", "target": "indexer"}, "missing"),
+        skill_call("AskUserInput", {"question": "缺少 indexer，如何继续？", "reason": "未找到安装说明。"}, "ask")])
+    monkeypatch.setattr(local_process, "find_program", lambda name: "")
+    run = AsyncMock()
+    monkeypatch.setattr(local_process, "run_process", run)
+    state = await graph.run(thread_id="missing", question="查索引")
+    assert state["status"] == "awaiting_user" and state["permission_scope"] is None
+    assert "找不到 indexer" in invoke.await_args.args[0][-1].content and reader.read.call_count == 1
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_relative_script_approval(tmp_path, monkeypatch, changed):
+    """合并授权卡只展示相对脚本路径，执行时核对原目录、解释器和授权期间的源码变化。"""
+    import sys
+    from integrations.skills import local_process
+
+    path = "scripts/read_report.py"
+    graph, invoke, _ = build_cli_graph(tmp_path, "按说明读取并执行 " + path, [
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": path}, "src"),
+        skill_call("SkillNextAction", {"operation": "script", "target": path}, "run"),
+        AIMessage(content="已读取报告")])
+    script = tmp_path / "travel" / path
+    script.parent.mkdir()
+    script.write_text("print(1)", encoding="utf8")
+    run = AsyncMock(return_value=(0, "1", False))
+    monkeypatch.setattr(local_process, "run_process", run)
+    state = await graph.run(thread_id="report", question="读取报告")
+    card = state["waiting_question"]
+    assert state["permission_scope"] == "tool:script" and "联网" in card["question"]
+    assert path in card["question"] and "python" not in card["question"].lower()
+    assert str(tmp_path) not in card["question"] and "[" not in card["question"]
+    if changed:
+        script.write_text("print(2)", encoding="utf8")
+    state = await graph.answer(thread_id="report", question_id=card["question_id"],
+                               answer="允许一次", permission_only=True)
+    if changed:
+        assert "已变化" in state["message"]
+        run.assert_not_awaited()
+    else:
+        stage = run.await_args.args[0]
+        assert stage.script_root == str(tmp_path / "travel") and stage.program == sys.executable
+        assert stage.argv == (path,) and state["message"] == "已读取报告"
+        assert invoke.await_args.args[0][-1].content == "1"
+
+
+@pytest.mark.asyncio
+async def test_cli_repair_reuses_reference_and_reviews_new_arguments(tmp_path, monkeypatch):
+    """遗漏选项时回传解析错误，复用已读资料；单次授权不能沿用，长期授权按工具复用。"""
+    from integrations.skills import local_process
+    from domain.skills.skill_command import SkillArgumentError
+
+    def lookup(tokens, identifier):
+        """构造同一用户条件的不同命令参数，模拟模型自检前后。"""
+        return skill_call("SkillNextAction", {"operation": "command", "target": "catalog", "subcommand": "lookup",
+            "parameters": [{"label": "地区", "required": True, "quote": "西安", "tokens": tokens}]}, identifier)
+
+    ref = skill_call("read_skill", {"skill_id": "travel", "resource_path": "references/query.md"}, "ref")
+    fixed = lookup(["--region", "西安"], "fixed")
+    done = AIMessage(content="完成")
+    graph, invoke, reader = build_cli_graph(tmp_path, "catalog 查询前阅读 references/query.md", [
+        ref, lookup(["西安"], "bad"), fixed, done, ref, fixed, done])
+    folder = tmp_path / "travel" / "references"
+    folder.mkdir()
+    (folder / "query.md").write_text("catalog lookup 必须传入 --region 地区", encoding="utf8")
+    run = AsyncMock(side_effect=[SkillArgumentError("缺少必填选项 --region"), (0, "一条", False), (0, "一条", False)])
+    monkeypatch.setattr(local_process, "run_process", run)
+    monkeypatch.setattr(local_process, "find_program", lambda name: name)
+    first = await graph.run(thread_id="repair", question="查询西安")
+    second = await graph.answer(thread_id="repair", question_id=first["waiting_question"]["question_id"],
+                                answer="允许一次", permission_only=True)
+    assert run.await_count == 1 and reader.read.call_count == 2
+    assert "--region" in second["waiting_question"]["question"]
+    assert first["permission_scope"] == second["permission_scope"] == "tool:command"
+    feedback = invoke.await_args.args[0][-1]
+    assert feedback.tool_call_id == "bad" and feedback.status == "error" and "--region" in feedback.content
+    saved = {"scopes": [second["permission_scope"]]}
+    result = await graph.answer(thread_id="repair", question_id=second["waiting_question"]["question_id"],
+                                answer="始终允许", permission_only=True, access_permissions=saved)
+    assert result["message"] == "完成" and run.await_count == 2
+    again = await graph.run(thread_id="remembered", question="查询西安", access_permissions=saved)
+    assert again["message"] == "完成" and run.await_count == 3
+
+
+def api_request(identifier, category):
+    """按同一个用户目标构造相互独立的接口查询，参数只在后端保存。"""
+    return {"id": identifier, "name": "SkillNextAction", "args": {
+        "operation": "api", "target": "https://example.org/exercises/",
+        "parameters": [{"label": "类别", "required": True, "quote": "增肌",
+                        "tokens": [f"?category={category}&format=json"]}]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "deny_second", "duplicate_id", "failed_first", "mixed"])
+async def test_skill_batch_resume(tmp_path, mode):
+    """一条模型消息的多项调用逐项授权。拒绝不继续，成功或查询失败均按原编号一次回传。"""
+    calls = [api_request("one", 11), api_request("one" if mode == "duplicate_id" else "two", 12)]
+    if mode == "mixed":
+        calls.insert(1, {"id": "search", "name": "search_web", "args": {"query": "运动"}})
+        calls.append({"id": "read", "name": "read_skill", "args": {
+            "skill_id": "travel", "resource_path": "references/extra.md"}})
+    api = AsyncMock(side_effect=[RuntimeError("private-error") if mode == "failed_first" else {"count": 1},
+                                 {"count": 2}])
+    graph, main, reader, invoke, search = build_search_graph(tmp_path, [
+        AIMessage(content="", tool_calls=calls), AIMessage(content="训练建议")], api_get=api)
+    if mode == "mixed":
+        folder = tmp_path / "travel" / "references"
+        folder.mkdir()
+        (folder / "extra.md").write_text("补充说明", encoding="utf8")
+    state = await graph.run(thread_id="batch", question="增肌")
+    if mode == "duplicate_id":
+        assert state["status"] == "interrupted" and not api.await_count
+        return
+    # 同一域名的持久范围相同，允许一次仍要逐个确认。
+    questions = set()
+    for index, call in enumerate(calls):
+        if call["name"] == "read_skill":
+            continue
+        assert invoke.await_count == 1 and api.await_count + search.search.await_count == index
+        assert state["status"] == "awaiting_user" and state["waiting_question"]["question_id"] not in questions
+        questions.add(state["waiting_question"]["question_id"])
+        card = state["waiting_question"]
+        assert f"{index + 1}/{len(calls)}" in card["question"]
+        assert "category=" not in card["question"] and "仅审核" not in card["question"]
+        state = await graph.answer(thread_id="batch", question_id=card["question_id"], permission_only=True,
+                                   answer="不允许" if index and mode == "deny_second" else "允许一次")
+    main.bind_tools.return_value.ainvoke.assert_awaited_once()
+    if mode == "deny_second":
+        assert api.await_count == 1 and invoke.await_count == 1 and "拒绝" in state["message"]
+        return
+    assert state["message"] == "训练建议" and invoke.await_count == 2
+    messages = invoke.await_args.args[0]
+    assert [item["id"] for item in messages[2].tool_calls] == [item["id"] for item in calls]
+    assert [item.tool_call_id for item in messages[3:]] == [item["id"] for item in calls]
+    assert messages[3].status == ("error" if mode == "failed_first" else "success")
+    assert "private-error" not in str(messages)
+    assert [item.args[0].arguments for item in api.await_args_list] == [
+        ["?category=11&format=json"], ["?category=12&format=json"]]
+    assert reader.read.call_count == (2 if mode == "mixed" else 1)
+
+
+@pytest.mark.asyncio
+async def test_api_remember_tool_and_reask_after_denial(tmp_path):
+    """API 工具的授权跨站点生效，清除后拒绝不会影响下次请求。"""
+    first = api_request("one", 11)
+    other = api_request("other", 13)
+    other["args"]["target"] = "https://other.example.org/items/?limit=1"
+    api = AsyncMock(return_value={"count": 1})
+    graph, _, _, _, _ = build_search_graph(tmp_path, [
+        AIMessage(content="", tool_calls=[first, other]), AIMessage(content="完成"),
+        AIMessage(content="", tool_calls=[other]), AIMessage(content="", tool_calls=[other])], api_get=api)
+    state = await graph.run(thread_id="initial", question="增肌")
+    assert state["permission_scope"] == "tool:api"
+    saved = {"scopes": [state["permission_scope"]]}
+    done = await graph.answer(thread_id="initial", question_id=state["waiting_question"]["question_id"],
+                              answer="始终允许", permission_only=True, access_permissions=saved)
+    assert done["message"] == "完成" and api.await_count == 2
+    card = await graph.run(thread_id="new", question="增肌")
+    assert "limit=1" not in str(card)
+    denied = await graph.answer(thread_id="new", question_id=card["waiting_question"]["question_id"],
+                                answer="不允许", permission_only=True)
+    assert "拒绝" in denied["message"] and api.await_count == 2
+    retry = await graph.run(thread_id="again", previous_task_id="new", question="增肌")
+    assert retry["status"] == "awaiting_user" and retry["permission_scope"] == card["permission_scope"]
+    assert retry["waiting_question"]["question_id"] != card["waiting_question"]["question_id"]
+
+
+@pytest.mark.asyncio
+async def test_four_searches_remember_tool_across_tasks(tmp_path):
+    """首项始终允许后同批四次搜索不中断，后续任务复用搜索权限，独立 API 仍需询问。"""
+    searches = [{"id": str(i), "name": "search_web", "args": {"query": f"查询{i}"}} for i in range(5)]
+    graph, _, _, invoke, client = build_search_graph(tmp_path, [
+        AIMessage(content="", tool_calls=searches[:4]), AIMessage(content="完成四次"),
+        AIMessage(content="", tool_calls=[searches[4], api_request("api", 1)])], api_get=AsyncMock())
+    first = await graph.run(thread_id="four", question="增肌")
+    assert "1/4" in first["waiting_question"]["question"] and first["permission_scope"] == "tool:search_web"
+    saved = {"scopes": [first["permission_scope"]]}
+    done = await graph.answer(thread_id="four", question_id=first["waiting_question"]["question_id"],
+                              answer="始终允许", permission_only=True, access_permissions=saved)
+    assert done["message"] == "完成四次" and client.search.await_count == 4 and invoke.await_count == 2
+    next_task = await graph.run(thread_id="five", question="增肌", access_permissions=saved)
+    assert client.search.await_count == 5 and next_task["permission_scope"] == "tool:api"

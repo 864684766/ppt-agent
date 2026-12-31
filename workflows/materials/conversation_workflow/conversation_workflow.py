@@ -30,6 +30,7 @@ from workflows.materials.conversation_workflow.skill_review import AccessResolve
 from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 from openai import LengthFinishReasonError
 from diagnostics.operation_logging import log_operation, safe_error_location
+from domain.skills.skill_command import SkillCommandError
 from domain.materials.outline_revision import apply_page_scope, outline_snapshot, outline_instruction
 from domain.materials.material_outline_draft import draft_from_material_points
 from domain.materials.material_summary_inputs import outline_input_points, file_summary_points, web_summary_points
@@ -309,20 +310,32 @@ class ConversationWorkflow:
             if self._skill_agent is None:
                 raise RuntimeError("未配置技能决策组件。")
             while True:
-                if approved is not None:
-                    # 仅从审核出口获取原调用，保留新增结果用于下一步决策和追问。
-                    notify_progress("search")
-                    activation = await self._skill_agent.execute_approved(approved)
-                notify_progress("skill")
-                paths, action = await self._skill_agent.decide(activation)
+                if approved is None:
+                    notify_progress("skill")
+                    paths, action = await self._skill_agent.decide(activation)
+                else:
+                    # 只消费已获准的原调用。执行结果回到模型，安装验证通过则直接审核原命令。
+                    kind = self._skill_agent.operations[approved.operation].kind
+                    notify_progress("search" if kind == "search" else "skill")
+                    completed = await self._skill_agent.execute_approved(approved)
+                    if isinstance(completed, SkillActivation):
+                        activation, approved = completed, None
+                        continue
+                    action = completed
+                    paths = [activation.entry["resource_path"], *activation.references]
                 outcome = self._skill_outcome(activation, paths, action)
-                if isinstance(action, AskUserInput) or action.operation == "finish":
+                if isinstance(action, (str, AskUserInput)):
                     break
-                review = self._skill_review.start(state, activation.entry["skill_id"], action)
+                review = self._skill_review.start(state, action)
                 if not isinstance(review, SkillToolCall):
                     # 未批准、审核失败或仅支持提议的操作立即结束本轮。
                     return {"analysis": outcome.model_dump(), **review}
                 approved = review
+        except SkillCommandError as error:
+            # 只转发执行器专门构造的公开错误，原始进程输出及密钥不进入图状态。
+            logger.warning("event=skill_command_failed location=%s", safe_error_location(error))
+            outcome = RequestAnalysisResult(status="failed", plan=None, error_code="skill_command_failed",
+                                            message=str(error))
         except SkillCallLimitReached as error:
             # 预算由部署方设置，单独报告以便定位。
             logger.warning("event=skill_call_limit location=%s", safe_error_location(error))
@@ -331,7 +344,7 @@ class ConversationWorkflow:
         except Exception as error:
             logger.error("event=skill_decision_failed location=%s", safe_error_location(error))
             outcome = RequestAnalysisResult(status="failed", plan=None, error_code="skill_decision_failed",
-                                         message="技能决策未完成，请检查技能资源路径和工具请求。")
+                                         message="技能决策未完成，请检查模型回复、工具请求和技能资源。")
         # 普通追问和最终答复不能携带上一张授权卡片的范围。
         question_id = None
         if outcome.plan and outcome.plan.clarification:
@@ -409,15 +422,15 @@ class ConversationWorkflow:
             allow_web=state["allow_web"], previous_points=tuple(item["content"] for item in state["prior_inputs"]))
 
     def _skill_outcome(self, activation: SkillActivation, paths: list[str],
-                       action: SkillNextAction | SkillToolCall | AskUserInput) -> RequestAnalysisResult:
+                       action: str | SkillNextAction | SkillToolCall | AskUserInput) -> RequestAnalysisResult:
         """将已读路径和模型决定转换为公开摘要，追问和直接回复复用已有计划。"""
         if isinstance(action, AskUserInput):
             plan = RequestAnalysis(source_mode="undetermined", clarification=action.question, options=action.options)
             return RequestAnalysisResult(status="completed", error_code=None, message=action.reason, plan=plan)
-        if isinstance(action, SkillNextAction) and action.operation == "finish":
-            # 无需外部访问时直接交付技能回答，复用现有对话出口，不额外调用总结模型。
+        if isinstance(action, str):
+            # 模型已给出最终正文，直接交付技能回答，复用现有对话出口，不额外调用总结模型。
             return RequestAnalysisResult(status="completed", plan=RequestAnalysis(
-                source_mode="chat", reply=action.answer), error_code=None, message="技能已完成回答。")
+                source_mode="chat", reply=action), error_code=None, message="技能已完成回答。")
         # 只公开操作名称，不将外部请求参数或凭据发送给客户端。
         rule = self._skill_agent.operations.get(action.operation)
         notice = f"下一步建议{rule.label}，尚未执行。" if rule else "操作未启用。"

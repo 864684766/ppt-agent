@@ -12,7 +12,9 @@ export function readAccessPermissions(): PermissionSettings {
     const settings = value as Partial<PermissionSettings>
     if (typeof settings.fullAccess !== 'boolean' || !Array.isArray(settings.scopes) || settings.scopes.length > 100 ||
         !settings.scopes.every(scope => typeof scope === 'string' && scope.length > 0 && scope.length <= 1024)) return empty()
-    return { fullAccess: settings.fullAccess, scopes: settings.scopes }
+    // 旧的单目标许可不能扩大成整个工具的许可，也不计入当前已记住的数量。
+    const scopes = settings.scopes.filter(scope => scope === 'network:web-research' || /^tool:[a-z][a-z0-9_]{0,47}$/.test(scope))
+    return { fullAccess: settings.fullAccess, scopes }
   } catch { return empty() }
 }
 
@@ -21,7 +23,7 @@ export function saveAccessPermissions(settings: PermissionSettings): boolean {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); return true } catch { return false }
 }
 
-/** 只为服务端提供的非空范围保存许可，联网和各类文件操作分别授权。 */
+/** 按服务端返回的工具标识去重，同一工具跨任务复用。 */
 export function rememberAccessPermission(scope: string): boolean {
   if (!scope || scope.length > 1024) return false
   const settings = readAccessPermissions()

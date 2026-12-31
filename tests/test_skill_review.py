@@ -51,7 +51,7 @@ async def test_hotel_review(answer, caplog):
     waiting = await submit("东京酒店", access_permissions={"scopes": ["network:web-research"]})
     card = waiting["waiting_question"]
     assert waiting["status"] == "awaiting_user" and not card["allow_free_text"]
-    assert "flyai search-hotel" in card["question"] and card["permission_scope"].startswith("command:")
+    assert "flyai search-hotel" in card["question"] and card["permission_scope"] == "tool:command"
     assert "--dest-name" not in str(waiting) and "内部说明" not in str(waiting)
     approved.assert_not_called()
     fields = {"previous_task_id": waiting["task_id"], "permission_id": card["question_id"]}
@@ -73,12 +73,12 @@ async def test_hotel_review(answer, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["read", "create", "modify", "delete"])
 async def test_file_scope(operation):
-    """直接访问和脚本间接访问同一文件共用范围，换文件必须重审。"""
+    """直接访问和脚本间接访问同一文件共用范围，换文件仍可复用。"""
     path = "E:/reports/test.txt"
     graph, _, _ = build_graph(SkillNextAction(operation=operation, target=path))
     waiting = await graph.run(thread_id="direct", question="处理报告")
     scope = waiting["permission_scope"]
-    assert scope == f"file:{operation}:{path}"
+    assert scope == f"tool:{operation}"
     script = SkillNextAction(operation="script", target="scripts/report.py")
     accesses = (SkillAccess(operation, path, "处理报告"),)
     graph, _, approved = build_graph(script, lambda action, rule: accesses)
@@ -87,12 +87,13 @@ async def test_file_scope(operation):
     approved.assert_called_once()
     accesses = (SkillAccess(operation, path + ".new", "处理报告"),)
     changed = await graph.run(thread_id="changed", question="处理报告", access_permissions={"scopes": [scope]})
-    assert changed["status"] == "awaiting_user"
+    assert changed["status"] == "completed"
+    changed = await graph.run(thread_id="changed_once", question="处理报告")
     accesses = ()
-    stale = await graph.answer(thread_id="changed", question_id=changed["waiting_question"]["question_id"],
+    stale = await graph.answer(thread_id="changed_once", question_id=changed["waiting_question"]["question_id"],
                                answer="允许一次")
     assert stale["status"] == "interrupted"
-    approved.assert_called_once()
+    assert approved.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -104,9 +105,9 @@ async def test_multiple_effects():
         SkillAccess("create", "E:/reports/test.txt", "保存结果"))
     graph, skill, approved = build_graph(script, lambda action, rule: accesses)
     first = await graph.run(thread_id="two", question="生成报告")
-    assert first["permission_scope"].startswith("network:")
+    assert first["permission_scope"] == "tool:api"
     second = await graph.answer(thread_id="two", question_id=first["waiting_question"]["question_id"], answer="允许一次")
-    assert second["permission_scope"].startswith("file:create:")
+    assert second["permission_scope"] == "tool:create"
     approved.assert_not_called()
     done = await graph.answer(thread_id="two", question_id=second["waiting_question"]["question_id"], answer="不允许")
     assert done["status"] == "completed"
@@ -133,8 +134,7 @@ async def test_generic_review(operation, target):
     graph, _, approved = build_graph(SkillNextAction(operation=operation, target=target))
     waiting = await graph.run(thread_id="generic", question="处理任务")
     assert waiting["status"] == "awaiting_user"
-    expected = "network" if operation == "api" else operation
-    assert waiting["permission_scope"].startswith(expected + ":skill:")
+    assert waiting["permission_scope"] == f"tool:{operation}"
     if operation == "api":
         assert "example.org" in waiting["waiting_question"]["question"]
         assert "private-path" not in str(waiting)
@@ -143,7 +143,7 @@ async def test_generic_review(operation, target):
 
 @pytest.mark.asyncio
 async def test_remembered_query_and_changed_target():
-    """同范围的长期授权可复用，换查询或换主机不能沿用。"""
+    """同一命令工具的长期授权跨子命令复用。"""
     hotel = SkillNextAction(operation="command", target="flyai", subcommand="search-hotel")
     graph, _, approved = build_graph(hotel)
     first = await graph.run(thread_id="hotel", question="查酒店")
@@ -154,8 +154,8 @@ async def test_remembered_query_and_changed_target():
     flight = SkillNextAction(operation="command", target="flyai", subcommand="search-flight")
     graph, _, approved = build_graph(flight)
     changed = await graph.run(thread_id="flight", question="查航班", access_permissions=permissions)
-    assert changed["status"] == "awaiting_user" and changed["permission_scope"] != first["permission_scope"]
-    approved.assert_not_called()
+    assert changed["status"] == "completed"
+    approved.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -166,7 +166,7 @@ async def test_network_and_file_approved_in_order():
                       SkillAccess("create", "E:/reports/new.txt", "保存报告"))
     graph, skill, approved = build_graph(action, lambda action, rule: accesses)
     state = await graph.run(thread_id="both", question="准备报告")
-    for expected in ("network:", "file:create:"):
+    for expected in ("tool:api", "tool:create"):
         assert state["permission_scope"].startswith(expected)
         approved.assert_not_called()
         state = await graph.answer(thread_id="both", question_id=state["waiting_question"]["question_id"],

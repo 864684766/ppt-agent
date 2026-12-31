@@ -68,5 +68,5 @@ class RequestAnalysisResult(BaseModel):
 
     status: Literal["completed", "skill_decided", "failed"] = Field(description="completed 表示计划有效，skill_decided 表示技能已提出决策，外部操作未执行，failed 表示分析或读取失败。")
     plan: RequestAnalysis | None = Field(description="仅 completed 携带资料计划，技能决策和失败时为 null。")
-    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "skill_call_limit", "skill_decision_failed", "analysis_failed"] | None = Field(description="失败分类，skill_read_failed 表示入口读取失败，skill_call_limit 表示已用完技能模型预算，skill_decision_failed 表示其他技能决策失败，成功时为 null。")
+    error_code: Literal["invalid_input", "model_timeout", "model_connection", "invalid_plan", "skill_read_failed", "skill_call_limit", "skill_decision_failed", "skill_command_failed", "analysis_failed"] | None = Field(description="失败分类，skill_read_failed 表示入口读取失败，skill_call_limit 表示已用完技能模型预算，skill_command_failed 表示本机命令、依赖或认证失败，skill_decision_failed 表示其他技能决策失败，成功时为 null。")
     message: str = Field(min_length=1, description="安全中文提示，不包含原始异常或用户数据。")

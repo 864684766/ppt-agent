@@ -132,10 +132,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
             const merged = mergeOutline(previousOutline, result.outline, plan, deletedPoints.current)
             setOutline(merged.outline)
             setChanges({ indices: merged.changed, label: plan?.outline_action.startsWith('append') ? '本轮新增' : '本轮修改' })
-            // 大纲视图也展示资料缺口和冲突，避免用户只看到页面而错过限定条件。
-            const issueMessages = result.report?.issues.map(issue => issue.message) ?? []
-            const outlineNotice = [merged.notice || result.notice, ...issueMessages].filter(Boolean).join(' ')
-            setNotice(outlineNotice)
+            // 资料核对记录留在后端报告，聊天区和大纲区只显示操作结果。
+            setNotice(merged.notice || result.notice)
             if (merged.notice) {
               update(turn => ({ ...turn, result: { ...result, notice: merged.notice } }))
             }
@@ -195,7 +193,7 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
     <div ref={scroll} className="chat-scroll" hidden={view !== 'chat'}><div className="chat-content">{turns.length === 0 && <div className="welcome"><div className="welcome-icon"><Sparkles size={23} /></div><span className="section-kicker">YOUR IDEAS, BEAUTIFULLY TOLD</span><h1>从一个想法，<br /><em>到一个好故事。</em></h1><p>告诉我你的主题和想法，剩下的我们一起完成。</p></div>}
       <div className="conversation">{turns.map((turn) => <div key={turn.id}><div className="message user-message"><div className="message-bubble">{turn.input.message}{turn.input.file && <div className="sent-file"><FileText size={14} />{turn.input.file.name}</div>}</div><span className="avatar user-avatar">Y</span></div><div className="assistant-message"><span className="avatar ai-avatar"><Sparkles size={15} /></span><div className="assistant-body"><div className="assistant-label">叙白 <span>你的创作搭档</span></div>
         <ProcessCard progress={turn.progress} thinking={turn.thinking} running={turn.running} awaitingUser={turn.result?.status === 'awaiting_user'} incomplete={Boolean(turn.error) || turn.result?.status === 'interrupted'} />
-        {turn.result && <>{<p>{turn.result.notice}</p>}{turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.report?.issues.length ? <div className="result-warning"><p>资料存在需要注意的问题</p><ul>{turn.result.report.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul></div> : null}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
+        {turn.result && <>{<p>{turn.result.notice}</p>}{turn.result.outline_error && <p className="result-warning">大纲生成遇到问题（{turn.result.outline_error}），请重试。</p>}{turn.result.waiting_question && <QuestionCard question={turn.result.waiting_question}
           disabled={busy || previousTaskId !== turn.result.task_id || turns.at(-1)?.id !== turn.id}
           onChoose={option => {
             // 同一任务可能连续询问几项权限，必须核对当前任务和当前问题。
@@ -211,8 +209,8 @@ export function ChatWorkspace({ selected }: { selected: Template | null }) {
               }
               setPermissionNotice('')
               setPermissions(readAccessPermissions())
-              // 授权恢复的是原任务，保留草稿附件供下一次普通消息使用。
-              void run({ message: option === '始终允许' ? '允许一次' : option, file: null, previousTaskId: questionTaskId, permissionId: question.question_id })
+              // 显示用户实际选择，授权恢复原任务，保留草稿附件。
+              void run({ message: option, file: null, previousTaskId: questionTaskId, permissionId: question.question_id })
               return
             }
             setFile(null)

@@ -13,5 +13,5 @@ class AccessPermissions(BaseModel):
     full_access: bool = Field(default=False, description="本次请求是否自动允许网页检索及技能调用、联网、外部文件读、新建、修改、删除审核，默认false。")
     scopes: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(
         default_factory=list, max_length=100,
-        description="本次请求允许的精确范围标识，最多100项；为空时逐项询问。",
+        description="当前浏览器记住的工具标识 tool:工具名 或普通网页研究范围，最多100项；为空时逐项询问。",
     )

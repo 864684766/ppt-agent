@@ -242,9 +242,9 @@ SearchReview 在模型侧使用批内短编号，交给工作流前恢复原编�
 
 
 
-RequestAnalysisResult 由需求分析 Agent 或对话工作流生成，聊天接口使用。completed 携带 plan，skill_decided 表示技能已决策，failed 表示失败，后两种 plan 为 null。入口读取失败为 skill_read_failed，显式模型预算耗尽为 skill_call_limit，其他决策失败为 skill_decision_failed。
+RequestAnalysisResult 由需求分析 Agent 或对话工作流生成，聊天接口使用。completed 携带 plan，skill_decided 表示技能已决策，failed 表示失败，后两种 plan 为 null。入口读取失败为 skill_read_failed，显式模型预算耗尽为 skill_call_limit，本机命令或认证失败为 skill_command_failed，其他决策失败为 skill_decision_failed。
 
-[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters、answer），SkillToolCall 由 SkillAgent 从已绑定工具构造，SkillReview 暂存及核对后交回执行。SkillToolResult 保存原调用编号、参数和结果，随 SkillActivation.results 仅在进程内复用，model_calls 记录本轮累计次数。SkillOperation 由 Settings 从 SKILL_OPERATIONS 加载，name、kind、label 分别定义操作名、审核方式和显示名。build_action_model 使用当前名称与 finish 生成 operation 枚举，审核复用同一清单。每个 SkillParameter 描述 label、required、quote 和按技能说明拆分的 tokens。SkillAgent 核对用户原话，缺必填时返回问题，外部操作进入审核，finish 必须提供可直接显示的 answer。任务快照、技能正文、工具消息和提议参数均不写入图状态。
+[skill_decision.py](skills/skill_decision.py) 定义技能交接和参数决策的内部数据。主 Agent 创建 SkillActivation（task、entry，工作流补充 user_inputs，追问时保留 references），工作流直接交给 SkillAgent。模型通过工具调用格式提交 SkillNextAction（operation、target、subcommand、parameters，以及命令专属的 install_command、key_env、key_required），SkillToolCall 由 SkillAgent 从已绑定工具构造，SkillReview 暂存及核对后交回执行。本机执行器创建 CommandStage（program、argv、install、network、script_root），交给 SkillToolCall.command 和审核器，卡片展示程序文件名或脚本相对路径及非敏感参数，解释器和技能根目录只在后端使用。公开 API 的 target 可含固定查询串，用户条件来自 parameters，长期许可仅按工具名复用。SkillAgent 以 batch_id 关联一条模型消息，SkillToolCall.remaining 仅在进程内保存剩余调用及内部结果，工作流逐项核对授权，SkillToolResult 保存原调用编号、参数和结果，随 SkillActivation.results 仅在进程内复用，model_calls 记录本轮累计次数。SkillOperation 由 Settings 从 SKILL_OPERATIONS 加载，name、kind、label 分别定义操作名、审核方式和显示名。build_action_model 使用当前名称生成 operation 枚举，空清单不绑定该工具，审核复用同一清单。每个 SkillParameter 描述 label、required、quote 和按技能说明拆分的 tokens（具名参数包含选项名及值，位置参数只传值）。SkillAgent 核对用户原话，缺必填时返回问题，外部操作进入审核，无工具调用时由 SkillAgent 直接返回非空正文。任务快照、技能正文、工具消息和提议参数均不写入图状态。
 
 [skill_review.py](skills/skill_review.py) 定义访问解析器创建的 SkillAccess 及工作流 SkillReview 创建并消费的 PendingSkillReview。后者持有原提议副本、待审访问和本次已确认范围。仅在进程内使用，客户端沿用授权问题字段。
 
@@ -274,4 +274,4 @@ Tavily 搜索配置由 Settings 提供 TAVILY_SEARCH_URL（完整接口地址，
 ### 访问授权
 
 materials/material_collection_state.py 保存 permission_scope（申请或刚批准的范围，消费后清空）与本次请求的 access_permissions 快照。长期设置保存在浏览器 localStorage，请求快照保存在当前图的内存检查点，不从上一轮继承。chat/access_permissions.py 定义 AccessPermissions 的 full_access（默认 false）和 scopes（默认空，最多100个范围）。
-chat/chat_request.py 的 permission_id 供前端回复当前授权问题。ChatQuestion.permission_scope 由后端给出联网或外部文件操作的精确范围，普通问题为 null。API 通过 waiting_question 和 notice 公开授权信息，不返回脚本的原始输出字段。
+chat/chat_request.py 的 permission_id 供前端回复当前授权问题。ChatQuestion.permission_scope 由后端给出技能工具标识 tool:工具名 或普通网页研究标识，普通问题为 null。API 通过 waiting_question 和 notice 公开授权信息，不返回脚本的原始输出字段。

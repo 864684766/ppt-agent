@@ -31,7 +31,7 @@ class ChatResearchSource(BaseModel):
 class ChatQuestion(BaseModel):
     """等待用户决定的问题。访问授权通过原任务和问题编号恢复。"""
 
-    permission_scope: str | None = Field(default=None, description="访问授权的精确范围标识，供当前浏览器匹配已保存的许可；普通问题为null。")
+    permission_scope: str | None = Field(default=None, description="工具授权标识 tool:工具名 或普通网页研究标识，供当前浏览器匹配已保存的许可；普通问题为null。")
     question_id: str = Field(description="当前问题编号；授权回答时须与任务对应。")
     question: str = Field(description="可展示的问题。")
     reason: str = Field(description="询问原因及已知资料缺口。")
