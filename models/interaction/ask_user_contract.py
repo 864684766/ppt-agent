@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from validators.interaction.user_question_validator import MAX_OPTION_CHARS, MAX_OPTIONS, MAX_QUESTION_CHARS, MAX_REASON_CHARS
 
@@ -19,3 +19,9 @@ class AskUserInput(BaseModel):
     options: list[Annotated[str, Field(min_length=1, max_length=MAX_OPTION_CHARS)]] = Field(
         default_factory=list, max_length=MAX_OPTIONS,
         description="按技能说明列出当前问题的互异选项。开放问题省略或给空数组，用户始终可自由输入。")
+
+    @field_validator("options")
+    @classmethod
+    def unique_options(cls, options: list[str]) -> list[str]:
+        """按模型顺序保留每个已去空白的选项一次，避免追问转入对话计划时被拒绝。"""
+        return list(dict.fromkeys(options))

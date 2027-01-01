@@ -666,19 +666,23 @@ async def test_cli_no_install_instructions(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [False, True])
-async def test_relative_script_approval(tmp_path, monkeypatch, changed):
+@pytest.mark.parametrize("extension", ["py", "js"])
+async def test_relative_script_approval(tmp_path, monkeypatch, changed, extension):
     """合并授权卡只展示相对脚本路径，执行时核对原目录、解释器和授权期间的源码变化。"""
     import sys
     from integrations.skills import local_process
 
-    path = "scripts/read_report.py"
+    # 模拟部署环境中的 Node.js，测试不依赖系统安装。
+    node = str(tmp_path / "node")
+    monkeypatch.setattr(local_process, "find_program", lambda name: node if name == "node" else "")
+    path = f"scripts/read_report.{extension}"
     graph, invoke, _ = build_cli_graph(tmp_path, "按说明读取并执行 " + path, [
         skill_call("read_skill", {"skill_id": "travel", "resource_path": path}, "src"),
         skill_call("SkillNextAction", {"operation": "script", "target": path}, "run"),
         AIMessage(content="已读取报告")])
     script = tmp_path / "travel" / path
     script.parent.mkdir()
-    script.write_text("print(1)", encoding="utf8")
+    script.write_text("print(1)" if extension == "py" else "console.log(1)", encoding="utf8")
     run = AsyncMock(return_value=(0, "1", False))
     monkeypatch.setattr(local_process, "run_process", run)
     state = await graph.run(thread_id="report", question="读取报告")
@@ -695,9 +699,33 @@ async def test_relative_script_approval(tmp_path, monkeypatch, changed):
         run.assert_not_awaited()
     else:
         stage = run.await_args.args[0]
-        assert stage.script_root == str(tmp_path / "travel") and stage.program == sys.executable
+        assert stage.script_root == str(tmp_path / "travel")
+        assert stage.program == (sys.executable if extension == "py" else node)
+        # 审批恢复后只带当前执行器的专属配置，Node.js 不应收到 Python 环境变量。
+        expected_env = {"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"} if extension == "py" else {}
+        assert dict(stage.environment) == expected_env
         assert stage.argv == (path,) and state["message"] == "已读取报告"
         assert invoke.await_args.args[0][-1].content == "1"
+
+
+@pytest.mark.asyncio
+async def test_missing_node_stops_script(tmp_path, monkeypatch):
+    """技能指定 JS 但环境缺少 Node.js 时，返回可操作的提示，不启动子进程。"""
+    from integrations.skills import local_process
+
+    path = "scripts/report.js"
+    graph, _, _ = build_cli_graph(tmp_path, "运行 " + path, [
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": path}, "src"),
+        skill_call("SkillNextAction", {"operation": "script", "target": path}, "run")])
+    script = tmp_path / "travel" / path
+    script.parent.mkdir()
+    script.write_text("console.log(1)", encoding="utf8")
+    monkeypatch.setattr(local_process, "find_program", lambda name: "")
+    run = AsyncMock()
+    monkeypatch.setattr(local_process, "run_process", run)
+    state = await graph.run(thread_id="missing-node", question="读取报告")
+    assert "未找到 Node.js" in state["message"]
+    run.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -836,3 +864,182 @@ async def test_four_searches_remember_tool_across_tasks(tmp_path):
     assert done["message"] == "完成四次" and client.search.await_count == 4 and invoke.await_count == 2
     next_task = await graph.run(thread_id="five", question="增肌", access_permissions=saved)
     assert client.search.await_count == 5 and next_task["permission_scope"] == "tool:api"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extension", ["js", "py"])
+@pytest.mark.parametrize("decision", ["允许一次", "不允许", "安装失败", "清单变化", "分开审批", "中断"])
+async def test_script_dependency_review(tmp_path, monkeypatch, extension, decision):
+    """用临时技能和安装器替身验证独立审批、失败停止、成功恢复与第二次复用。"""
+    import sys
+    from integrations.skills import local_process
+
+    target = f"scripts/report.{extension}"
+    proposal = {"operation": "script", "target": target}
+    instructions = f"读取并执行 {target}"
+    if extension == "js":
+        # 模型仅提交说明原文，实际安装必须限定在当前技能目录。
+        proposal["install_command"] = "npm install -g sample-lib"
+        instructions += "\nnpm install -g sample-lib"
+    replies = [skill_call("read_skill", {"skill_id": "travel", "resource_path": target}, "src"),
+               skill_call("SkillNextAction", proposal, "report"), AIMessage(content="完成")]
+    graph, invoke, _ = build_cli_graph(tmp_path, instructions, replies * 2)
+    root = tmp_path / "travel"
+    (root / "scripts").mkdir()
+    (root / target).write_text("print(1)" if extension == "py" else "console.log(1)", encoding="utf8")
+    if extension == "py":
+        (root / "requirements.txt").write_text("sample-lib>=1.0", encoding="utf8")
+    # 模拟用户目录，与被 Uvicorn 监听的项目分离，不读写真实用户缓存。
+    from pathlib import Path
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    interpreter = None
+
+    async def process(stage):
+        """只模拟已经授权的进程副作用，不联网或实际安装。"""
+        nonlocal interpreter
+        assert stage.script_root == str(root)
+        if not stage.install:
+            assert stage.argv == (target,)
+            assert stage.program == (str(interpreter) if extension == "py" else "node")
+            return 0, "报告", False
+        if decision == "安装失败":
+            return 1, "", False
+        if decision == "中断" and stage.argv[0] != "venv":
+            # 复现环境创建成功后安装器收到 Windows 控制台中断。
+            return 0xC000013A, "", False
+        if stage.program == "npm":
+            assert "--ignore-scripts" in stage.argv and "-g" not in stage.argv
+            package = root / "node_modules/sample-lib"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text("{}", encoding="utf8")
+        elif stage.argv[0] == "venv":
+            environment = Path(stage.argv[-1])
+            assert environment.is_relative_to(home) and not environment.is_relative_to(root)
+            interpreter = environment / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            interpreter.parent.mkdir(parents=True)
+            interpreter.touch()
+        else:
+            assert stage.argv[-1] == "sample-lib>=1.0"
+            assert Path(stage.argv[stage.argv.index("--python") + 1]) == interpreter.parent.parent
+        return 0, "", False
+
+    run = AsyncMock(side_effect=process)
+    monkeypatch.setattr(local_process, "run_process", run)
+    monkeypatch.setattr(local_process, "find_program", lambda name: name)
+    saved = {"scopes": [] if decision == "分开审批" else ["tool:script"]}
+    state = await graph.run(thread_id="deps", question="报告", access_permissions=saved)
+    card = state["waiting_question"]
+    assert state["permission_scope"] == "tool:install_dependencies" and "sample-lib" in card["question"]
+    assert str(home) not in card["question"]
+    run.assert_not_awaited()
+    if decision == "清单变化":
+        # 授权窗口内新增或更换声明，不能用此前的许可安装另一组包。
+        if extension == "py":
+            (root / "requirements.txt").write_text("other-lib", encoding="utf8")
+        else:
+            (root / "package.json").write_text('{"dependencies":{"other-lib":"1.0.0"}}', encoding="utf8")
+    answer = "不允许" if decision == "不允许" else "允许一次"
+    state = await graph.answer(thread_id="deps", question_id=card["question_id"], answer=answer,
+                               permission_only=True, access_permissions=saved)
+    if decision == "分开审批":
+        assert state["permission_scope"] == "tool:script" and invoke.await_count == 2
+        assert all(item.args[0].install for item in run.await_args_list)
+        saved = {"scopes": ["tool:script"]}
+        state = await graph.answer(thread_id="deps", question_id=state["waiting_question"]["question_id"],
+                                   answer="始终允许", permission_only=True, access_permissions=saved)
+    elif decision == "中断":
+        assert "被中断" in state["message"] and invoke.await_count == 2
+        assert all(item.args[0].install for item in run.await_args_list)
+        return
+    elif decision != "允许一次":
+        assert run.await_count == (1 if decision == "安装失败" else 0)
+        assert invoke.await_count == 2 and state["message"] != "完成"
+        return
+    assert state["message"] == "完成" and invoke.await_count == 3
+    count = run.await_count
+    again = await graph.run(thread_id="reuse", question="报告", access_permissions=saved)
+    assert again["message"] == "完成" and run.await_count == count + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,stderr,expected", [
+    (1, "Too Many Requests", "频率限制"),
+    (1, "服务提示可能临时限流", "频率限制"),
+    (3, "unexpected failure", "退出码 3"),
+    (0, "", "没有返回标准输出"),
+])
+async def test_command_failure_summary(tmp_path, monkeypatch, code, stderr, expected):
+    """模拟程序输出，区分失败和空结果。失败不得重试，也不应公开错误原文。"""
+    import asyncio
+    from integrations.skills import local_process
+
+    graph, invoke, _ = build_cli_graph(tmp_path, "运行 sample-cli", [
+        skill_call("SkillNextAction", {"operation": "command", "target": "sample-cli"}, "run")])
+    process = Mock(stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(), returncode=code)
+    process.wait = AsyncMock(return_value=code)
+    process.stdout.feed_eof()
+    process.stderr.feed_data((stderr + " private-detail").encode())
+    process.stderr.feed_eof()
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(local_process, "find_program", lambda name: name)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    state = await graph.run(thread_id="errors", question="运行样例", access_permissions={"scopes": ["tool:command"]})
+    assert expected in state["message"] and "private-detail" not in state["message"]
+    assert spawn.await_count == invoke.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extension,language,spec", [
+    ("py", "python", "sample-dist==2.0"), ("js", "javascript", "sample-dist@2.0"),
+    ("py", "python", "--extra-index-url"), ("py", "javascript", "other-lib"),
+])
+async def test_script_header_dependencies(tmp_path, monkeypatch, extension, language, spec):
+    """只使用当前语言的头部声明，选项注入应停止。安装或运行均须待用户审批。"""
+    from integrations.skills import local_process
+
+    target = f"scripts/report.{extension}"
+    graph, _, _ = build_cli_graph(tmp_path, "运行报告", [
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": target}, "read"),
+        skill_call("SkillNextAction", {"operation": "script", "target": target}, "run")])
+    folder = tmp_path / "travel"
+    entry = folder / "SKILL.md"
+    entry.write_text(f"---\nname: demo\ndescription: 示例\ndependency:\n  {language}:\n    - {spec}\n---\n执行 {target}", encoding="utf8")
+    (folder / "scripts").mkdir()
+    (folder / target).write_text("# sample", encoding="utf8")
+    monkeypatch.setattr(local_process, "find_program", lambda name: name)
+    run = AsyncMock()
+    monkeypatch.setattr(local_process, "run_process", run)
+    state = await graph.run(thread_id="metadata", question="生成报告")
+    run.assert_not_awaited()
+    if spec.startswith("--"):
+        assert state["status"] == "interrupted" and "未安装" in state["message"]
+    elif spec == "other-lib":
+        assert state["permission_scope"] == "tool:script"
+    else:
+        assert state["permission_scope"] == "tool:install_dependencies"
+        assert spec in state["waiting_question"]["question"]
+
+
+@pytest.mark.asyncio
+async def test_empty_script_result_followup(tmp_path, monkeypatch):
+    """脚本正常返回空列表后，两轮追问复用结果，重复选项不导致中断或重跑。"""
+    from integrations.skills import local_process
+
+    target = "scripts/search.js"
+    graph, _, _ = build_cli_graph(tmp_path, "运行搜索", [
+        skill_call("read_skill", {"skill_id": "travel", "resource_path": target}, "src"),
+        skill_call("SkillNextAction", {"operation": "script", "target": target}, "run"),
+        skill_call("AskUserInput", {"question": "更换条件吗？", "reason": "没有匹配结果。"}, "ask"),
+        skill_call("AskUserInput", {"question": "选择范围？", "reason": "需要确认范围。",
+                                     "options": ["近期", "全部", " 近期 "]}, "again")])
+    (tmp_path / "travel/scripts").mkdir()
+    (tmp_path / "travel" / target).write_text("console.log('[]')", encoding="utf8")
+    monkeypatch.setattr(local_process, "find_program", lambda name: name)
+    run = AsyncMock(return_value=(0, "[]", False))
+    monkeypatch.setattr(local_process, "run_process", run)
+    first = await graph.run(thread_id="empty", question="查询", access_permissions={"scopes": ["tool:script"]})
+    assert first["status"] == "awaiting_user"
+    second = await graph.run(thread_id="follow", previous_task_id="empty", question="换一下")
+    assert second["status"] == "awaiting_user" and second["waiting_question"]["options"] == ["近期", "全部"]
+    run.assert_awaited_once()

@@ -39,7 +39,12 @@ def resolve_access(action: SkillNextAction | SkillToolCall, rule: SkillOperation
         # 展示实际程序与参数边界。本机无法约束子进程，不能把一次调用批准当作联网许可。
         stage = action.command
         # 卡片只展示相对脚本路径或程序文件名，内部快照仍保留真实路径与参数。
-        display = stage.argv if stage.script_root else (PureWindowsPath(stage.program).name, *stage.argv)
+        if stage.script_root and stage.install:
+            # 安装审核展示包名与选项，宿主生成的绝对环境路径仅保留在执行快照中。
+            args = ("<技能独立环境>" if PureWindowsPath(arg).root else arg for arg in stage.argv)
+            display = (PureWindowsPath(stage.program).name, *args)
+        else:
+            display = stage.argv if stage.script_root else (PureWindowsPath(stage.program).name, *stage.argv)
         name = list2cmdline(display)
         purpose = f"安装并检查 {target}，将修改本机环境。" if stage.install else ""
         # 同一个本机进程的网络能力无法独立开关，合并展示，但仍核对联网配置和禁网约束。
@@ -143,7 +148,12 @@ class SkillReview:
             rule = self._operations[item.operation]
             if rule.kind != "file":
                 # 工具名是长期授权的唯一标识。目标、参数及批次序号只用于展示和本次执行。
-                if stage:
+                # 安装依赖会持久修改技能目录，运行脚本的授权不覆盖安装。
+                installing = bool(stage and stage.install and stage.script_root)
+                scope = "tool:install_dependencies" if installing else f"tool:{rule.name}"
+                if installing:
+                    question = f"允许为 {action.target} 联网安装本地依赖吗？{item.target}。本机未隔离，将写入本地技能依赖环境。"
+                elif stage:
                     question = f"允许{rule.label} {item.target} 并联网吗？{item.purpose}"
                 elif rule.kind == "search":
                     question = f"允许{rule.label}吗？将向 {item.target} {item.purpose}。批准后立即搜索并继续处理。"
@@ -161,7 +171,7 @@ class SkillReview:
                         question = f"本批第 {position}/{total} 项 · {question}"
                 # 本机进程仍需明确授权该工具，浏览器的通用完全访问不自动启动进程。
                 permissions = {**state["access_permissions"], "full_access": False} if stage else state["access_permissions"]
-                waiting = request_access({**state, "access_permissions": permissions}, f"tool:{rule.name}", question)
+                waiting = request_access({**state, "access_permissions": permissions}, scope, question)
             else:
                 try:
                     waiting = request_file_access(state, item.operation, _file_target(item.target),
@@ -170,6 +180,8 @@ class SkillReview:
                     return _stop("文件授权范围无效，未执行。", blocked=True)
             if waiting and waiting["permission_scope"] not in review.approved:
                 waiting["waiting_question"]["reason"] = (
+                    "始终允许后，此浏览器将允许所有技能安装依赖，脚本执行仍单独审核。"
+                    if stage and stage.install and stage.script_root else
                     f"允许一次仅限当前请求。始终允许后，此浏览器内所有技能使用「{rule.label}」工具"
                     f"（{rule.name}）时都不再询问，包括不同目标和参数。")
                 question_id = waiting["waiting_question"]["question_id"]

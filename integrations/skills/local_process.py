@@ -53,10 +53,8 @@ async def _run_process(stage: CommandStage) -> tuple[int, str, bool]:
     allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE",
                "APPDATA", "LOCALAPPDATA", "LANG", "USER", "USERNAME"}
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-    if stage.script_root:
-        # Windows 控制台与管道的默认编码不同，统一脚本标准输出为 UTF-8。
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # 在基础环境上合并宿主准备的专属变量，不继承服务端其他配置。
+    env.update(stage.environment)
     with TemporaryDirectory(prefix="skill-cli-") as work:
         process = await asyncio.create_subprocess_exec(
             stage.program, *stage.argv, env=env, cwd=stage.script_root or work, stdin=asyncio.subprocess.DEVNULL,
@@ -88,6 +86,9 @@ async def _run_process(stage: CommandStage) -> tuple[int, str, bool]:
                         r"""(--[A-Za-z][A-Za-z0-9_-]{0,79})(?=[ '"<,]|$)""", error)
                     if missing:
                         raise SkillArgumentError(f"命令缺少必填选项 {missing[1]}，请对照已读参数说明修正。")
+                    # 只提示程序报告的通用限流信号，不外传原始错误、链接或参数，也不自动重试。
+                    if re.search(r"限流|请求过多|too many requests|rate limit(?:ed| exceeded)?", error, re.I):
+                        raise SkillCommandError(f"程序报告可能受到请求频率限制（退出码 {code}），请稍后重试。")
                 return code, output, auth_failed
         finally:
             # 超时、取消和读取失败均终止直接子进程，已经产生的安装效果无法回滚。

@@ -7,7 +7,7 @@
 | --- | --- | --- |
 | llm/ | 共用模型构造及聊天SDK适配 | langchain_model_factory.py、langchain_chat_client.py |
 | web/ | 搜索引擎、HTTP网页读取和HTML提取 | tavily/tavily_search_client.py、webpage_http_client.py、http_webpage_reader.py、browser_webpage_reader.py、fallback_webpage_reader.py、html_link_extractor.py |
-| skills/ | 本地技能介绍扫描、头部解析、完整读取和授权后的 CLI 和 Python 脚本执行 | public_api.py（授权后的公开 HTTPS GET JSON）、local_command.py、local_install.py（安装验证）、local_process.py（进程执行）、 local_skill_catalog.py、local_skill_reader.py、skill_header_reader.py、skill_metadata_parser.py |
+| skills/ | 本地技能介绍扫描、头部解析、完整读取和授权后的 CLI 和 Python 和 JavaScript 脚本执行 | public_api.py（授权后的公开 HTTPS GET JSON）、local_command.py、local_script_environment.py（读取依赖清单或入口头部的语言依赖，准备审批、安装与脚本执行，Python 环境位于用户目录 ~/.ppt-agent/environments/）、script_executors/（python_executor.py 和 javascript_executor.py 准备运行时、参数和专属环境）、local_install.py（安装验证）、local_process.py（进程执行）、 local_skill_catalog.py、local_skill_reader.py、skill_header_reader.py、skill_metadata_parser.py |
 | storage/ | RustFS/S3只读模板目录及字节下载 | s3_template_catalog.py、s3_template_file_reader.py |
 | ocr/ | 公共单张图片本地OCR，与PDF/Word/PPT解耦 | rapidocr_text_recognizer.py、ocr_image_decoder.py |
 | documents/ | 各格式内存正文读取及PDFium共享锁 | text/pdf/docx/xlsx/pptx_document_reader.py、document_reader_registry.py、pdfium_runtime.py |

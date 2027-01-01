@@ -50,8 +50,10 @@ def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, 
                        user_inputs: tuple[str, ...]) -> SkillNextAction | AskUserInput:
     """校验模型提交的单项提议。脚本必须来自当前技能已读源码，不在这里执行。"""
     # 约束跟随审核方式，给脚本改名也不能绕过已读源码校验。
-    if (action.subcommand or action.install_command) and kind != "command":
-        raise ValueError("只有命令可以指定子命令或安装方式。")
+    if action.subcommand and kind != "command":
+        raise ValueError("只有命令可以指定子命令。")
+    if action.install_command and kind not in {"command", "script"}:
+        raise ValueError("只有命令和脚本可以指定安装方式。")
     # 命令只能指向程序名，脚本相对路径必须走单独的脚本审核规则。
     if kind == "command" and ("/" in action.target or "\\" in action.target):
         raise ValueError("命令目标只允许程序名。")
@@ -185,9 +187,12 @@ class SkillAgent:
             return action
         if kind == "network" and self._api_get:
             return self._prepare_call(raw, activation, action)
-        if self._command_runner and (kind == "command" or (kind == "script" and action.target.endswith(".py"))):
+        if self._command_runner and kind in {"command", "script"}:
             call = self._prepare_call(raw, activation, action)
             stage = await self._command_runner.prepare(call)
+            # 由运行环境判断脚本支持情况，未接入的语言沿用只审核流程。
+            if stage is None:
+                return action
             if isinstance(stage, str):
                 return SkillToolResult(call.call_id, raw["name"], call.arguments, stage, True)
             return replace(call, command=stage)

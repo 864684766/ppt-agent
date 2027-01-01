@@ -15,7 +15,7 @@ class SkillOperation(BaseModel):
 
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$", description="模型使用的唯一操作名。")
     kind: Literal["file", "network", "command", "script", "mcp", "search"] = Field(
-        description="search 为宿主提供的真实网页搜索，network 支持公开 HTTPS GET JSON 查询，command 和 Python 脚本由本机执行，其他操作仅审核。")
+        description="search 为宿主提供的真实网页搜索，network 支持公开 HTTPS GET JSON 查询，command 和已读的 .py、.js 脚本由本机执行，其他操作仅审核。")
     label: str = Field(min_length=1, max_length=48, description="模型和用户看到的操作名称，不授予权限。")
 
 
@@ -58,6 +58,8 @@ class CommandStage:
     install: bool  # True 仅安装依赖并检查原命令，False 运行目标程序。
     network: str  # 本机不能强制断网，必须独立核对网络权限。
     script_root: str = ""  # 已核验的技能根目录，仅后端执行脚本时使用，普通命令留空。
+    # 由宿主执行器固定提供的非敏感环境变量键值对，不接受模型输入，也不随审批卡下发。
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ class SkillNextAction(BaseModel):
         "按顺序列出全部必填参数和用户明确指定的选填参数。缺少必填值也要列出该项。禁止密钥、认证头。"))
 
     install_command: str = Field(default="", max_length=256, description=(
-        "仅命令使用。逐字复制已读技能为该程序提供的安装命令原文（仅命令本身，含程序名及固定参数），没有则省略。不要自行拼接。"))
+        "命令或脚本使用。逐字复制已读技能为该程序或脚本依赖提供的单行安装命令原文（仅命令本身，含程序名及固定参数），没有则省略。不要自行拼接。"))
 
     @property
     def arguments(self) -> list[str]:

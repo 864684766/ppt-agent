@@ -19,7 +19,7 @@ def build_graph(action, resolver=resolve_access, *, allow_web=None):
     """将给定提议、访问解析函数和联网限制交给图，记录通过审核的操作副本。"""
     request, skill = AsyncMock(), AsyncMock()
     request.analyze.return_value = SkillActivation(task={"allow_web": allow_web}, entry={
-        "skill_id": "flyai", "resource_path": "SKILL.md", "content": "内部说明"})
+        "skill_id": "sample-skill", "resource_path": "SKILL.md", "content": "内部说明"})
     # 模型替身同样向工作流提供启用的操作清单。
     rules = Settings(_env_file=PROJECT_ROOT / "config/skill_operations.env").skill_operations
     skill.operations = {rule.name: rule for rule in rules}
@@ -34,11 +34,11 @@ def build_graph(action, resolver=resolve_access, *, allow_web=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["允许一次", "始终允许", "不允许"])
-async def test_hotel_review(answer, caplog):
-    """用户截图中的查询触发精确授权。卡片只可消费一次，参数不进入公开消息和日志。"""
+async def test_command_review(answer, caplog):
+    """用虚构命令验证授权流程。卡片只可消费一次，参数不进入公开消息和日志。"""
     caplog.set_level("INFO")
-    action = SkillNextAction(operation="command", target="flyai", subcommand="search-hotel",
-        parameters=[SkillParameter(label="城市", required=True, quote="东京", tokens=["--dest-name", "东京"])])
+    action = SkillNextAction(operation="command", target="sample-cli", subcommand="lookup",
+        parameters=[SkillParameter(label="目录", required=True, quote="样例目录", tokens=["--name", "样例目录"])])
     graph, skill, approved = build_graph(action)
     runtime = SimpleNamespace(show_thinking=False, get_conversation_workflow=AsyncMock(return_value=graph))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(material_agent_runtime=runtime)))
@@ -48,15 +48,15 @@ async def test_hotel_review(answer, caplog):
         frames = [frame async for frame in stream_chat(request, ChatSubmission(message=message, **fields))]
         return json.loads(frames[-1].split("data:", 1)[1])
 
-    waiting = await submit("东京酒店", access_permissions={"scopes": ["network:web-research"]})
+    waiting = await submit("查询样例目录", access_permissions={"scopes": ["network:web-research"]})
     card = waiting["waiting_question"]
     assert waiting["status"] == "awaiting_user" and not card["allow_free_text"]
-    assert "flyai search-hotel" in card["question"] and card["permission_scope"] == "tool:command"
-    assert "--dest-name" not in str(waiting) and "内部说明" not in str(waiting)
+    assert "sample-cli lookup" in card["question"] and card["permission_scope"] == "tool:command"
+    assert "--name" not in str(waiting) and "内部说明" not in str(waiting)
     approved.assert_not_called()
     fields = {"previous_task_id": waiting["task_id"], "permission_id": card["question_id"]}
     # 修改来源对象不能改变已经送审的参数。
-    action.parameters[0].tokens[-1] = "其他地点"
+    action.parameters[0].tokens[-1] = "其他目录"
     done = await submit(answer, **fields)
     assert done["status"] == "completed" and done["waiting_question"] is None
     assert (await submit(answer, **fields))["code"] == "invalid_permission"
@@ -66,8 +66,8 @@ async def test_hotel_review(answer, caplog):
         assert "拒绝" in done["notice"]
     else:
         approved.assert_called_once()
-        assert approved.call_args.args[0].arguments == ["search-hotel", "--dest-name", "东京"]
-    assert "--dest-name" not in caplog.text and "东京" not in caplog.text
+        assert approved.call_args.args[0].arguments == ["lookup", "--name", "样例目录"]
+    assert "--name" not in caplog.text and "样例目录" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -144,16 +144,16 @@ async def test_generic_review(operation, target):
 @pytest.mark.asyncio
 async def test_remembered_query_and_changed_target():
     """同一命令工具的长期授权跨子命令复用。"""
-    hotel = SkillNextAction(operation="command", target="flyai", subcommand="search-hotel")
-    graph, _, approved = build_graph(hotel)
-    first = await graph.run(thread_id="hotel", question="查酒店")
+    lookup = SkillNextAction(operation="command", target="sample-cli", subcommand="lookup")
+    graph, _, approved = build_graph(lookup)
+    first = await graph.run(thread_id="lookup", question="查询目录")
     permissions = {"scopes": [first["permission_scope"]]}
-    again = await graph.run(thread_id="repeat", question="查酒店", access_permissions=permissions)
+    again = await graph.run(thread_id="repeat", question="查询目录", access_permissions=permissions)
     assert again["status"] == "completed" and again["permission_scope"] is None
     approved.assert_called_once()
-    flight = SkillNextAction(operation="command", target="flyai", subcommand="search-flight")
-    graph, _, approved = build_graph(flight)
-    changed = await graph.run(thread_id="flight", question="查航班", access_permissions=permissions)
+    listing = SkillNextAction(operation="command", target="sample-cli", subcommand="list")
+    graph, _, approved = build_graph(listing)
+    changed = await graph.run(thread_id="listing", question="列出目录", access_permissions=permissions)
     assert changed["status"] == "completed"
     approved.assert_called_once()
 
