@@ -141,10 +141,6 @@ class Settings(BaseSettings):
 
     web_search_timeout_seconds: float = Field(default=30, gt=0, le=120)
 
-    # 仅后端按技能和程序选择对应密钥，不向模型暴露凭据或复制整个服务环境。
-    skill_cli_keys: dict[str, SecretStr] = Field(default_factory=dict, description=(
-        "本机命令认证表，键为 技能编号/命令名/环境变量名，值只传给对应的目标程序。"))
-
     # 仅统计一次技能激活中的模型请求，不计主 Agent 和工具调用。
     skill_max_model_calls: int = Field(default=0, ge=0, description=(
         "每次 SkillAgent 决策的模型调用上限，包含最终提议。默认 0 不限次数，不限制文件数量。"))

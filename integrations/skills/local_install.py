@@ -47,7 +47,7 @@ def prepare_install(call: SkillToolCall, action: SkillNextAction, docs: tuple[st
 @log_operation("skills.local_install")
 async def install_and_verify(stage: CommandStage, target: str) -> str:
     """仅执行已审核的安装请求，不传查询密钥。退出异常或 PATH 仍无目标时停止。"""
-    code, _, _ = await local_process.run_process(stage, {})
+    code, _, _ = await local_process.run_process(stage)
     program = local_process.find_program(target)
     if code or not program:
         raise SkillCommandError(f"安装失败或 PATH 中仍找不到 {target}，未执行原任务。")

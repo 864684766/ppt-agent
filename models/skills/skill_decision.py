@@ -101,9 +101,6 @@ class SkillNextAction(BaseModel):
 
     install_command: str = Field(default="", max_length=256, description=(
         "仅命令使用。逐字复制已读技能为该程序提供的安装命令原文（仅命令本身，含程序名及固定参数），没有则省略。不要自行拼接。"))
-    key_env: str = Field(default="", pattern=r"^(?:[A-Z][A-Z0-9_]{0,79})?$",
-                         description="技能明确规定的命令认证环境变量名，禁止填密钥值。未说明则省略。")
-    key_required: bool = Field(default=False, description="仅已读说明明确要求必须配置此密钥且不能试用时为 true。")
 
     @property
     def arguments(self) -> list[str]:

@@ -42,8 +42,6 @@ def resolve_access(action: SkillNextAction | SkillToolCall, rule: SkillOperation
         display = stage.argv if stage.script_root else (PureWindowsPath(stage.program).name, *stage.argv)
         name = list2cmdline(display)
         purpose = f"安装并检查 {target}，将修改本机环境。" if stage.install else ""
-        if not stage.install and action.arguments["key_env"]:
-            purpose += f"如已配置，将传入 {action.arguments['key_env']}。"
         # 同一个本机进程的网络能力无法独立开关，合并展示，但仍核对联网配置和禁网约束。
         return (SkillAccess(operation, name, purpose + "本机未隔离，可读写当前用户的文件并访问网络。"),)
     if rule.kind == "file":

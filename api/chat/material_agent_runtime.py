@@ -100,7 +100,6 @@ class MaterialAgentRuntime:
             api_get=fetch_public_json,
             # 命令间接联网也必须使用已启用的网络权限项。缺少该项时拒绝联网。
             command_runner=LocalCommandRunner(
-                self._settings.skill_cli_keys,
                 next((rule.name for rule in self._settings.skill_operations if rule.kind == "network"), ""),
                 skills_root=PROJECT_ROOT / "skills"),
             # 借用已有搜索工具及其固定服务地址，模型不能另选主机或读取密钥。

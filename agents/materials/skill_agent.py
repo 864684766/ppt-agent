@@ -50,8 +50,8 @@ def _validate_decision(action: SkillNextAction, kind: str, documents: dict[str, 
                        user_inputs: tuple[str, ...]) -> SkillNextAction | AskUserInput:
     """校验模型提交的单项提议。脚本必须来自当前技能已读源码，不在这里执行。"""
     # 约束跟随审核方式，给脚本改名也不能绕过已读源码校验。
-    if (action.subcommand or action.install_command or action.key_env or action.key_required) and kind != "command":
-        raise ValueError("只有命令可以指定子命令、安装方式或认证变量。")
+    if (action.subcommand or action.install_command) and kind != "command":
+        raise ValueError("只有命令可以指定子命令或安装方式。")
     # 命令只能指向程序名，脚本相对路径必须走单独的脚本审核规则。
     if kind == "command" and ("/" in action.target or "\\" in action.target):
         raise ValueError("命令目标只允许程序名。")

@@ -28,14 +28,14 @@ def find_program(name: str) -> str:
 
 
 @log_operation("skills.local_process")
-async def run_process(stage: CommandStage, credentials: dict[str, str]) -> tuple[int, str, bool]:
+async def run_process(stage: CommandStage) -> tuple[int, str, bool]:
     """Windows 的 Selector 循环不支持子进程，仅在这种宿主下借用独立的 Proactor 循环。"""
     if sys.platform != "win32" or not isinstance(asyncio.get_running_loop(), asyncio.SelectorEventLoop):
-        return await _run_process(stage, credentials)
+        return await _run_process(stage)
 
     # 不替换 Web 服务的事件循环。取消时通知工作线程终止进程，等它完成资源清理。
     loop = asyncio.ProactorEventLoop()
-    task = loop.create_task(_run_process(stage, credentials))
+    task = loop.create_task(_run_process(stage))
     worker = asyncio.create_task(asyncio.to_thread(loop.run_until_complete, task))
     try:
         return await asyncio.shield(worker)
@@ -47,13 +47,12 @@ async def run_process(stage: CommandStage, credentials: dict[str, str]) -> tuple
         loop.close()
 
 
-async def _run_process(stage: CommandStage, credentials: dict[str, str]) -> tuple[int, str, bool]:
+async def _run_process(stage: CommandStage) -> tuple[int, str, bool]:
     """在独立临时目录运行 CLI，技能脚本使用核验过的技能目录。返回退出码、正文和认证错误标记。"""
-    # 保留系统运行和用户级包管理所需变量，不复制服务密钥。安装阶段 credentials 为空。
+    # 只保留系统运行和用户级包管理所需变量，不复制服务密钥。
     allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE",
                "APPDATA", "LOCALAPPDATA", "LANG", "USER", "USERNAME"}
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-    env.update(credentials)
     if stage.script_root:
         # Windows 控制台与管道的默认编码不同，统一脚本标准输出为 UTF-8。
         env["PYTHONIOENCODING"] = "utf-8"

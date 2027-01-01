@@ -567,7 +567,7 @@ async def test_cancelled_skill_search(tmp_path, caplog):
     assert "parent_operation_id=" in caplog.text and "不得记录的关键词" not in caplog.text
 
 
-def build_cli_graph(tmp_path, instructions, replies, keys=None):
+def build_cli_graph(tmp_path, instructions, replies):
     """使用临时技能和模型替身，保留真实读取、依赖决策、审批与恢复，进程由用例替换。"""
     from integrations.skills.local_command import LocalCommandRunner
 
@@ -579,9 +579,9 @@ def build_cli_graph(tmp_path, instructions, replies, keys=None):
     invoke = AsyncMock(side_effect=replies)
     model.bind_tools.return_value.ainvoke = invoke
     skill = SkillAgent(model=model, prompt="依据说明执行", read_skill=create_read_skill_tool(reader=reader),
-                       operations=default_operations(), command_runner=LocalCommandRunner(keys or {}, "api", skills_root=tmp_path))
+                       operations=default_operations(), command_runner=LocalCommandRunner("api", skills_root=tmp_path))
     fields = convert_to_openai_tool(model.bind_tools.call_args.args[0][1])["function"]["parameters"]["properties"]
-    assert all(fields[key]["description"] for key in ("install_command", "key_required", "key_env"))
+    assert fields["install_command"]["description"] and "key_env" not in fields and "key_required" not in fields
     graph = ConversationWorkflow(request_agent=agent, skill_agent=skill, web_workflow=AsyncMock(),
                                  file_workflow=AsyncMock(), summary_agent=AsyncMock())
     return graph, invoke, reader
@@ -593,16 +593,14 @@ def build_cli_graph(tmp_path, instructions, replies, keys=None):
 async def test_cli_missing_install_resume(tmp_path, monkeypatch, program, install):
     """不同程序与包名均依据原文安装，安装联网许可不能沿用到查询，已读文档不重复加载。"""
     from integrations.skills import local_process
-    from pydantic import SecretStr
-
-    command = {"operation": "command", "target": program, "subcommand": "lookup", "key_env": "DEMO_KEY",
+    command = {"operation": "command", "target": program, "subcommand": "lookup",
                "parameters": [{"label": "城市", "required": True, "quote": "杭州", "tokens": ["杭州"]}]}
-    graph, invoke, reader = build_cli_graph(tmp_path, f"{program} lookup，安装 `{install}`，DEMO_KEY 可选", [
+    graph, invoke, reader = build_cli_graph(tmp_path, f"{program} lookup，安装 `{install}`", [
         skill_call("SkillNextAction", command, "probe"),
         skill_call("SkillNextAction", {**command, "install_command": install}, "run"),
         AIMessage(content="有两条记录"),
-    ], {f"travel/{program}/DEMO_KEY": SecretStr("private-marker")})
-    run = AsyncMock(side_effect=[(0, "", False), (0, "两条记录 private-marker", False)])
+    ])
+    run = AsyncMock(side_effect=[(0, "", False), (0, "两条记录", False)])
     monkeypatch.setattr(local_process, "run_process", run)
     monkeypatch.setattr(local_process, "find_program", lambda name: "" if name == program and not run.await_count else name)
     state = await graph.run(thread_id="cli", question="查杭州", access_permissions={"full_access": True})
@@ -610,29 +608,27 @@ async def test_cli_missing_install_resume(tmp_path, monkeypatch, program, instal
         assert state["status"] == "awaiting_user", state["message"]
         assert state["permission_scope"] == "tool:command"
         card = state["waiting_question"]
-        assert "联网" in card["question"] and card["options"] == ["允许一次", "始终允许", "不允许"] and "private-marker" not in str(card)
+        assert "联网" in card["question"] and card["options"] == ["允许一次", "始终允许", "不允许"]
         assert invoke.await_count == 2 and run.await_count == index
         state = await graph.answer(thread_id="cli", question_id=card["question_id"],
                                    answer="允许一次", permission_only=True)
     assert state["message"] == "有两条记录" and reader.read.call_count == 1
-    assert run.await_args_list[0].args[1] == {}
     assert run.await_args.args[0].argv == ("lookup", "杭州")
-    assert run.await_args.args[1] == {"DEMO_KEY": "private-marker"}
     messages = invoke.await_args.args[0]
-    assert "private-marker" not in str(messages) and "两条记录" in messages[-1].content
+    assert "两条记录" in messages[-1].content
     assert [m.tool_call_id for m in messages if isinstance(m, ToolMessage)] == ["probe", "run"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["required", "optional", "denied", "forbidden", "auth", "verify"])
+@pytest.mark.parametrize("mode", ["normal", "denied", "forbidden", "auth", "verify"])
 async def test_cli_failure_and_trial(tmp_path, monkeypatch, mode):
-    """缺必填密钥、拒绝、禁网不执行。可选项允许试用，认证或安装验证失败不伪造结果。"""
+    """拒绝、禁网不执行。认证失败和安装验证失败均返回明确提示。"""
     from integrations.skills import local_process
 
-    command = {"operation": "command", "target": "demo", "key_env": "DEMO_KEY", "key_required": mode == "required"}
+    command = {"operation": "command", "target": "demo"}
     if mode == "verify":
         command["install_command"] = "npm i -g demo"
-    graph, invoke, _ = build_cli_graph(tmp_path, "demo 使用 DEMO_KEY，安装 `npm i -g demo`", [
+    graph, invoke, _ = build_cli_graph(tmp_path, "demo 安装 `npm i -g demo`", [
         skill_call("SkillNextAction", command, "attempt"),
         AIMessage(content="试用成功")])
     run = AsyncMock(return_value=(0, "结果", mode == "auth"))
@@ -644,18 +640,11 @@ async def test_cli_failure_and_trial(tmp_path, monkeypatch, mode):
             break
         state = await graph.answer(thread_id="cli", question_id=state["waiting_question"]["question_id"],
                                    answer="不允许" if mode == "denied" else "允许一次", permission_only=True)
-    expected = {"required": "缺少必填密钥 DEMO_KEY", "optional": "试用成功", "denied": "已拒绝",
+    expected = {"normal": "试用成功", "denied": "已拒绝",
                 "forbidden": "禁止联网", "auth": "认证失败", "verify": "仍找不到"}
     assert expected[mode] in state["message"]
-    if mode == "required":
-        # HTTP 直接展示安全提示，不再让模型改写缺密钥错误。
-        from api.chat.chat_response_builder import build_chat_response
-        from models.chat.chat_request import ChatSubmission
-
-        response = build_chat_response(submission=ChatSubmission(message="按技能执行"), task_id="cli", result=state)
-        assert response.notice == state["message"] and "SKILL_CLI_KEYS" in response.notice
-    assert run.await_count == int(mode in {"optional", "auth", "verify"})
-    assert invoke.await_count == (2 if mode == "optional" else 1)
+    assert run.await_count == int(mode in {"normal", "auth", "verify"})
+    assert invoke.await_count == (2 if mode == "normal" else 1)
 
 
 @pytest.mark.asyncio
